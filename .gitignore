@@ -1,0 +1,33 @@
+# Python & Môi trường ảo (venv không thể mang sang máy khác — cài lại bằng pip)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv_train/
+venv/
+env/
+
+# Build artifacts & PyInstaller
+dist/
+build/
+*.spec
+*.exe
+
+# Dữ liệu train AI / YOLO nặng (lưu trữ ngoài Git như Google Drive / USB nếu cần train tiếp)
+mining_dataset/
+runs/
+*.pt
+# Lưu ý: vẫn giữ models/*.onnx nhẹ trên Git để clone về chạy được ngay
+
+# Dữ liệu tài khoản, cấu hình & ảnh/log debug chạy thật (tuyệt đối không đẩy lên Git)
+data/
+!data/.gitkeep
+*.log
+
+# Thư mục tạm & IDE
+.stitch/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+

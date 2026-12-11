@@ -1,0 +1,2658 @@
+<!DOCTYPE html>
+<html class="dark" lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+  <title>LDController — Obsidian Command (ADB + OpenCV FSM)</title>
+  <link href="https://fonts.googleapis.com" rel="preconnect" />
+  <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "surface": "#0f131c",
+            "surface-container-lowest": "#0a0e16",
+            "surface-container-low": "#181c24",
+            "surface-container": "#1c2028",
+            "surface-container-high": "#262a33",
+            "surface-bright": "#353942",
+            "on-surface": "#dfe2ee",
+            "on-surface-variant": "#c2c6d6",
+            "outline": "#8c909f",
+            "outline-variant": "#424754",
+            "primary": "#adc6ff",
+            "on-primary": "#002e6a",
+            "primary-container": "#4d8eff",
+            "on-primary-container": "#00285d",
+            "secondary": "#4edea3",
+            "on-secondary": "#003824",
+            "tertiary": "#4cd7f6",
+            "error": "#ffb4ab",
+            "error-container": "#93000a",
+            "on-error-container": "#ffdad6"
+          },
+          fontFamily: {
+            sans: ["Inter", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"]
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    html, body { margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
+    .font-mono-code { font-family: 'JetBrains Mono', monospace; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0a0e16; }
+    ::-webkit-scrollbar-thumb { background: #2d3748; border-radius: 999px; }
+    #preview-img { user-select: none; -webkit-user-drag: none; }
+  </style>
+</head>
+<body class="bg-surface text-[13px] text-on-surface min-h-screen">
+  <!-- Left Navigation Sidebar (Obsidian Command) -->
+  <aside class="fixed left-0 top-0 h-full w-60 bg-surface-container-low border-r border-outline-variant/60 z-50 flex flex-col">
+    <div class="h-16 px-4 border-b border-outline-variant/60 flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-primary-container flex items-center justify-center shrink-0">
+        <span class="material-symbols-outlined text-on-primary-container text-[20px]">terminal</span>
+      </div>
+      <div class="min-w-0">
+        <div class="text-[15px] font-semibold text-on-surface truncate">LDController</div>
+        <div class="text-[11px] font-medium text-on-surface-variant truncate">ADB • OpenCV • FSM</div>
+      </div>
+    </div>
+
+    <div class="px-4 pt-4 pb-2">
+      <span class="text-[11px] font-semibold uppercase tracking-wider text-outline">Không gian làm việc</span>
+    </div>
+    <nav class="flex-1 px-3 space-y-1">
+      <button onclick="scrollToSection('top')" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg bg-primary-container text-on-primary-container font-semibold text-left transition-colors" type="button">
+        <span class="material-symbols-outlined text-[18px]">dashboard</span>
+        <span>Bảng điều khiển</span>
+      </button>
+      <button onclick="scrollToSection('section-csv')" class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-left transition-colors" type="button">
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="material-symbols-outlined text-[18px]">table_view</span>
+          <span class="truncate">Danh sách CSV</span>
+        </span>
+        <span id="nav-csv-badge" class="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-surface-container-lowest text-primary">0</span>
+      </button>
+      <button onclick="scrollToSection('section-templates')" class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-left transition-colors" type="button">
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="material-symbols-outlined text-[18px]">crop</span>
+          <span class="truncate">Kho ảnh mẫu</span>
+        </span>
+        <span id="nav-tpl-badge" class="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-surface-container-lowest text-tertiary">0/31</span>
+      </button>
+      <button onclick="scrollToSection('section-logs')" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-left transition-colors" type="button">
+        <span class="material-symbols-outlined text-[18px]">terminal</span>
+        <span>Nhật ký ADB</span>
+      </button>
+      <button onclick="setCsvView('blackbox'); scrollToSection('section-csv');" class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-left transition-colors" type="button">
+        <span class="flex items-center gap-3 min-w-0">
+          <span class="material-symbols-outlined text-[18px]">bug_report</span>
+          <span class="truncate">Hộp đen lỗi</span>
+        </span>
+        <span id="nav-blackbox-badge" class="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-surface-container-lowest text-amber-300">0</span>
+      </button>
+      <button id="btn-open-adb-modal" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-left transition-colors" type="button">
+        <span class="material-symbols-outlined text-[18px]">settings</span>
+        <span>Cấu hình ADB</span>
+      </button>
+    </nav>
+
+    <div class="p-3 border-t border-outline-variant/60 bg-surface-container-lowest space-y-1.5">
+      <div class="flex items-center justify-between font-mono-code text-[11px] text-on-surface-variant">
+        <span>ADB Bridge</span>
+        <span id="adb-footer-status" class="inline-flex items-center gap-1.5 text-secondary">
+          <span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>Sẵn sàng
+        </span>
+      </div>
+      <div class="font-mono-code text-[10px] text-outline truncate" id="app-root-label">Chuẩn: 960×540 DPI 160</div>
+    </div>
+  </aside>
+
+  <!-- Toast Notification -->
+  <div id="toast-box" class="hidden fixed bottom-5 right-5 z-[60] max-w-sm px-4 py-2.5 rounded-lg border shadow-2xl text-[12px] font-medium"></div>
+
+  <!-- Main Wrapper -->
+  <div id="top" class="pl-60">
+    <!-- Top Header Bar (Active Target Bar) -->
+    <header class="sticky top-0 h-16 bg-surface-container-low/95 backdrop-blur-xl border-b border-outline-variant/60 z-40 px-4 flex items-center justify-between gap-3">
+      <div class="hidden 2xl:flex flex-col shrink-0 whitespace-nowrap">
+        <span class="text-[12px] font-semibold text-on-surface">Trung tâm lệnh</span>
+        <span class="text-[11px] text-on-surface-variant">Không chiếm chuột PC</span>
+      </div>
+
+      <!-- Active Target Status Pill -->
+      <div class="flex-1 max-w-2xl flex items-center justify-between gap-2 bg-surface-container-lowest border border-outline-variant/70 rounded-lg px-3 h-10 min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="header-target-dot" class="w-2 h-2 rounded-full bg-secondary shadow-[0_0_8px_#4edea3] shrink-0"></span>
+          <span id="header-target-text" class="font-mono-code text-[12px] text-on-surface truncate">
+            Đang quét tab LDPlayer...
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="btn-header-scan" class="h-7 px-2.5 rounded bg-surface-container-high border border-outline-variant/70 text-[11px] font-semibold text-on-surface hover:bg-surface-bright flex items-center gap-1 transition-colors" type="button">
+            <span class="material-symbols-outlined text-[15px]">refresh</span>
+            <span>Quét Tab</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Global Master Buttons -->
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btn-run-all" class="h-8 px-3 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary flex items-center gap-1.5 transition-colors" type="button">
+          <span class="material-symbols-outlined text-[16px]">play_arrow</span>
+          <span>Chạy tất cả</span>
+        </button>
+        <button id="btn-stop-all" class="h-8 px-3 rounded-lg bg-surface-container-high border border-outline-variant/70 text-error text-[12px] font-semibold hover:bg-error-container hover:text-on-error-container flex items-center gap-1.5 transition-colors" type="button">
+          <span class="material-symbols-outlined text-[16px]">pause</span>
+          <span>Tạm dừng toàn bộ</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="p-4 flex flex-col gap-4">
+      <!-- Fleet Overview & System Telemetry Strip (v1 Pro Upgrade) -->
+      <section class="bg-surface-container-low border border-outline-variant/50 rounded-xl px-4 py-3 flex flex-col gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3 min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-primary text-[18px]">hub</span>
+              <span class="text-[13px] font-semibold text-on-surface">Điều phối Toàn đội (Fleet Pro)</span>
+            </div>
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary/15 border border-secondary/35 text-secondary font-mono-code text-[10px] font-semibold" title="Persistent ADB Shell + Raw RGBA Fast Capture">
+              <span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>Fast Shell • Raw RGBA
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="runFleetAction('start_a_all')" type="button" class="h-7 px-2.5 rounded-lg bg-primary-container text-on-primary-container text-[11px] font-semibold hover:bg-primary flex items-center gap-1 transition-colors" title="Bật Chức năng A trên mọi tab online đang rảnh">
+              <span class="material-symbols-outlined text-[15px]">play_arrow</span>
+              <span>Chạy A toàn đội</span>
+            </button>
+            <button onclick="runFleetAction('start_b_all')" type="button" class="h-7 px-2.5 rounded-lg bg-secondary/20 border border-secondary/45 text-secondary text-[11px] font-semibold hover:bg-secondary hover:text-on-secondary flex items-center gap-1 transition-colors" title="Bật Đập đá B trên mọi tab online đang rảnh">
+              <span class="material-symbols-outlined text-[15px]">hardware</span>
+              <span>Đập đá B toàn đội</span>
+            </button>
+            <button id="btn-fleet-pause-resume" onclick="toggleFleetPauseResume()" type="button" class="h-7 px-2.5 rounded-lg bg-amber-500/15 border border-amber-400/45 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/30 flex items-center gap-1 transition-colors">
+              <span class="material-symbols-outlined text-[15px]">pause_circle</span>
+              <span>Tạm dừng toàn đội</span>
+            </button>
+            <button onclick="runFleetAction('sort_windows')" type="button" class="h-7 px-2.5 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-semibold hover:bg-surface-bright flex items-center gap-1 transition-colors" title="Sắp xếp gọn cửa sổ LDPlayer (ldconsole sortwnd)">
+              <span class="material-symbols-outlined text-[15px]">grid_view</span>
+              <span>Xếp cửa sổ LD</span>
+            </button>
+            <button onclick="confirmRestartTargetTab()" type="button" class="h-7 px-2.5 rounded-lg bg-surface-container-high text-error border border-error/30 text-[11px] font-semibold hover:bg-error-container hover:text-on-error-container flex items-center gap-1 transition-colors" title="Tắt hẳn và khởi động lại tab LDPlayer đang chọn để xả RAM / gỡ treo">
+              <span class="material-symbols-outlined text-[15px]">restart_alt</span>
+              <span>Reboot tab này</span>
+            </button>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-5 gap-2.5">
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1">
+            <div class="flex items-center justify-between text-[11px] text-outline">
+              <span>RAM Windows</span>
+              <span id="metric-ram-text" class="font-mono-code font-semibold text-secondary">--%</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-surface-container overflow-hidden">
+              <div id="metric-ram-bar" class="h-full bg-secondary transition-all duration-300" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex items-center justify-between">
+            <span class="text-[11px] text-outline">Tab đang chạy</span>
+            <span id="metric-tabs-text" class="font-mono-code text-[12px] font-semibold text-primary">0 / 0</span>
+          </div>
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex items-center justify-between">
+            <span class="text-[11px] text-outline">Tiến độ toàn đội</span>
+            <span id="metric-fleet-done" class="font-mono-code text-[12px] font-semibold text-secondary">0 / 0</span>
+          </div>
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex items-center justify-between">
+            <span class="text-[11px] text-outline">Tổng đá đập</span>
+            <span id="metric-fleet-rocks" class="font-mono-code text-[12px] font-semibold text-tertiary">0 viên</span>
+          </div>
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex items-center justify-between col-span-2 sm:col-span-1">
+            <span class="text-[11px] text-outline">Lỗi / Hộp đen</span>
+            <button onclick="setCsvView('blackbox'); scrollToSection('section-csv');" type="button" class="font-mono-code text-[12px] font-semibold text-amber-300 hover:underline">
+              <span id="metric-fleet-fail">0</span> • <span id="metric-blackbox-cnt">0 ảnh</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <!-- Left Column: Tabs List + Live Background Preview & Template Cropper -->
+        <section class="xl:col-span-5 flex flex-col gap-4">
+          <!-- LDPlayer Tabs Card -->
+          <div class="bg-surface-container-low border border-outline-variant/50 rounded-xl p-4 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-primary text-[18px]">devices</span>
+                <h2 id="tab-list-title" class="text-[14px] font-semibold text-on-surface truncate">Danh sách Tab LDPlayer</h2>
+              </div>
+              <button id="btn-scan-tabs" class="w-8 h-8 rounded-lg bg-surface-container-high text-on-surface-variant hover:bg-surface-bright hover:text-on-surface flex items-center justify-center transition-colors shrink-0" title="Quét lại Tab" type="button">
+                <span class="material-symbols-outlined text-[18px]">refresh</span>
+              </button>
+            </div>
+            <div id="tab-list" class="flex flex-col gap-2"></div>
+          </div>
+
+          <!-- Background Screen Preview + Template Cropper Card -->
+          <div id="section-templates" class="bg-surface-container-low border border-outline-variant/50 rounded-xl p-4 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-tertiary text-[18px]">screenshot_monitor</span>
+                <h3 class="text-[14px] font-semibold text-on-surface truncate">Xem trước màn hình nền</h3>
+              </div>
+              <div class="flex items-center gap-2">
+                <span id="preview-res" class="font-mono-code text-[11px] text-on-surface-variant">960×540</span>
+                <div class="inline-flex rounded-lg bg-surface-container-lowest p-0.5 border border-outline-variant/60">
+                  <button id="mode-pick" type="button" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-primary-container text-on-primary-container transition-colors">Lấy tọa độ</button>
+                  <button id="mode-crop" type="button" class="px-2 py-1 rounded-md text-[11px] font-semibold text-on-surface-variant hover:text-on-surface transition-colors">Cắt mẫu</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Interactive Preview Canvas -->
+            <div id="preview-frame" class="relative w-full aspect-video rounded-lg overflow-hidden bg-surface-container-lowest border border-outline-variant/50 cursor-crosshair flex items-center justify-center select-none">
+              <img id="preview-img" class="w-full h-full object-contain hidden" alt="LDPlayer background screen" draggable="false" />
+              <div id="preview-empty" class="text-center px-4 text-[12px] text-on-surface-variant leading-relaxed">
+                Bấm <strong>Chụp lại</strong> để lấy khung hình nền từ tab LDPlayer đang target<br/>(hỗ trợ kéo cắt trực tiếp kho ảnh mẫu Điểm danh & Thu hoạch).
+              </div>
+              <!-- Coordinate Crosshair (Pick Mode) -->
+              <div id="crosshair-marker" class="hidden absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
+                <div class="relative w-6 h-6 flex items-center justify-center">
+                  <span class="absolute inset-0 rounded-full bg-tertiary/25 animate-ping"></span>
+                  <span class="w-2.5 h-2.5 rounded-full bg-tertiary shadow-[0_0_10px_#4cd7f6]"></span>
+                </div>
+                <span id="crosshair-coords" class="mt-1 px-1.5 py-0.5 rounded bg-surface-container-lowest/90 font-mono-code text-[11px] text-tertiary whitespace-nowrap">(X: 480, Y: 270)</span>
+              </div>
+              <!-- Drag-to-Crop Selection Box (Crop Mode) -->
+              <div id="crop-box" class="hidden absolute border-2 border-secondary bg-secondary/15 pointer-events-none shadow-[0_0_0_1px_rgba(0,0,0,0.6)]">
+                <span id="crop-box-label" class="absolute -top-6 left-0 px-1.5 py-0.5 rounded bg-surface-container-lowest/95 font-mono-code text-[10px] text-secondary whitespace-nowrap"></span>
+              </div>
+            </div>
+
+            <!-- Mode 1 Controls: Pick / Tap -->
+            <div id="pick-controls" class="flex items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input id="chk-tap-on-click" type="checkbox" class="w-4 h-4 rounded accent-primary-container cursor-pointer" />
+                <span class="text-[12px] text-on-surface-variant">Chạm nền khi click ảnh</span>
+              </label>
+              <button id="btn-recapture" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[12px] font-medium hover:bg-surface-bright flex items-center gap-1.5 transition-colors shrink-0" type="button">
+                <span class="material-symbols-outlined text-[16px]">photo_camera</span>
+                <span>Chụp lại</span>
+              </button>
+            </div>
+
+            <!-- Mode 2 Controls: Template Cropper (16 Templates) -->
+            <div id="crop-controls" class="hidden flex flex-col gap-2.5 bg-surface-container-lowest border border-outline-variant/60 rounded-lg p-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wide text-secondary">Cắt ảnh mẫu OpenCV (kéo chuột trên ảnh)</span>
+                <button id="btn-recapture-crop" class="h-7 px-2.5 rounded bg-surface-container-high text-on-surface text-[11px] font-medium hover:bg-surface-bright flex items-center gap-1" type="button">
+                  <span class="material-symbols-outlined text-[14px]">photo_camera</span>
+                  <span>Chụp lại</span>
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <select id="select-template-key" class="flex-1 h-8 px-2.5 rounded-lg bg-surface-container border border-outline-variant text-[12px] text-on-surface focus:outline-none focus:border-primary-container"></select>
+                <button id="btn-save-crop" type="button" class="h-8 px-3 rounded-lg bg-secondary text-on-secondary text-[12px] font-semibold hover:opacity-90 flex items-center gap-1 shrink-0 disabled:opacity-40" disabled>
+                  <span class="material-symbols-outlined text-[16px]">save</span>
+                  <span>Lưu mẫu</span>
+                </button>
+              </div>
+              <div id="crop-selection-info" class="font-mono-code text-[11px] text-outline">
+                Chưa kéo vùng chọn — giữ chuột trái và kéo trên khung ảnh phía trên.
+              </div>
+            </div>
+
+            <!-- Template Checklist Summary with Group Filter -->
+            <div class="border-t border-outline-variant/40 pt-3 flex flex-col gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[12px] font-semibold text-on-surface">Trạng thái ảnh mẫu (<span id="tpl-progress-text" class="text-tertiary font-mono-code">0/31</span>)</span>
+                <button id="btn-toggle-tpl-list" type="button" class="text-[11px] text-primary hover:underline">Thu gọn / Mở rộng</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button class="tpl-group-pill h-6 px-2.5 rounded-full bg-primary-container text-on-primary-container text-[10px] font-semibold transition-colors" data-tpl-group="all" type="button">Tất cả (0/31)</button>
+                <button class="tpl-group-pill h-6 px-2.5 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[10px] font-semibold transition-colors" data-tpl-group="checkin" type="button">Điểm danh (0/15)</button>
+                <button class="tpl-group-pill h-6 px-2.5 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[10px] font-semibold transition-colors" data-tpl-group="harvest" type="button">Thu hoạch A (0/16)</button>
+                <button class="tpl-group-pill h-6 px-2.5 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[10px] font-semibold transition-colors" data-tpl-group="mining" type="button">Đập đá B (0/4)</button>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-surface-container-lowest overflow-hidden">
+                <div id="tpl-progress-bar" class="h-full bg-secondary transition-all duration-300" style="width: 0%"></div>
+              </div>
+              <div id="template-list" class="max-h-56 overflow-y-auto space-y-1 pr-1"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: Feature Toggles A, B, C, D + CSV Manager + Quick Actions -->
+        <section class="xl:col-span-7 flex flex-col gap-4">
+          <div class="bg-surface-container-low border border-outline-variant/50 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-col gap-1.5 min-w-0">
+              <h1 id="workspace-title" class="text-[17px] font-semibold text-on-surface truncate">Bảng điều khiển • Chưa chọn tab</h1>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button class="filter-pill h-7 px-3 rounded-full bg-primary-container text-on-primary-container text-[11px] font-semibold transition-colors" data-filter="all" type="button">Tất cả (4)</button>
+                <button class="filter-pill h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors" data-filter="on" type="button">Đang bật (0)</button>
+                <button class="filter-pill h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors" data-filter="off" type="button">Đã tắt (4)</button>
+              </div>
+            </div>
+            <div class="text-[12px] text-on-surface-variant font-mono-code bg-surface-container-lowest border border-outline-variant/50 px-3 py-1.5 rounded-lg">
+              Tọa độ chọn: <span id="picked-coords" class="text-tertiary font-semibold">(480, 270)</span>
+            </div>
+          </div>
+
+          <!-- Feature Cards Grid (A, B, C, D) -->
+          <div id="feature-grid" class="grid grid-cols-1 2xl:grid-cols-2 gap-4"></div>
+
+          <!-- CSV Accounts Manager Card (Hidden Passwords) -->
+          <div id="section-csv" class="bg-surface-container-low border border-outline-variant/50 rounded-xl p-4 flex flex-col gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-secondary text-[19px]">group</span>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button id="tab-csv-main" onclick="setCsvView('main')" type="button" class="h-7 px-3 rounded-full bg-primary-container text-on-primary-container text-[11px] font-semibold transition-colors">
+                      Tài khoản CSV (<span id="csv-count-label" class="font-mono-code">0</span>)
+                    </button>
+                    <button id="tab-csv-failed" onclick="setCsvView('failed')" type="button" class="h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors">
+                      Acc bị lỗi (<span id="failed-count-label" class="font-mono-code">0</span>)
+                    </button>
+                    <button id="tab-csv-blackbox" onclick="setCsvView('blackbox')" type="button" class="h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors">
+                      Hộp đen lỗi (<span id="blackbox-count-label" class="font-mono-code">0</span>)
+                    </button>
+                  </div>
+                  <p id="csv-subtitle" class="mt-1 text-[11px] text-outline">Đọc từ <span class="font-mono-code">data/accounts.csv</span> • Mật khẩu được ẩn hoàn toàn</p>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input id="csv-file-input" type="file" accept=".csv,text/csv" class="hidden" />
+                <button id="btn-import-csv" type="button" class="h-8 px-3 rounded-lg bg-primary-container text-on-primary-container text-[11px] font-semibold hover:bg-primary flex items-center gap-1.5 transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">upload_file</span>
+                  <span>Import CSV cho tab này</span>
+                </button>
+                <button id="btn-reset-tab-csv" onclick="resetTabCsv()" type="button" class="hidden h-8 px-2.5 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-amber-300 text-[11px] font-semibold flex items-center gap-1 transition-colors" title="Đưa tab này về dùng file chung data/accounts.csv">
+                  <span class="material-symbols-outlined text-[15px]">link_off</span>
+                  <span>Dùng CSV chung</span>
+                </button>
+                <button id="btn-reload-csv" type="button" class="h-8 px-2.5 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold flex items-center gap-1 transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">refresh</span>
+                  <span>Nạp lại</span>
+                </button>
+                <a id="btn-export-failed" href="/api/failed-accounts/export" class="hidden h-8 px-2.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25 flex items-center gap-1 transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">download</span>
+                  <span>Tải file lỗi</span>
+                </a>
+                <button id="btn-clear-failed" onclick="clearFailedList()" type="button" class="hidden h-8 px-2.5 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-error text-[11px] font-semibold flex items-center gap-1 transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">delete_sweep</span>
+                  <span>Xóa ds lỗi</span>
+                </button>
+                <button id="btn-clear-blackbox" onclick="clearBlackboxSnapshots()" type="button" class="hidden h-8 px-2.5 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-error text-[11px] font-semibold flex items-center gap-1 transition-colors">
+                  <span class="material-symbols-outlined text-[15px]">delete_sweep</span>
+                  <span>Dọn hộp đen</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Daily Checkpoint Bar (per-tab resume + manual range mark) -->
+            <div id="checkpoint-bar" class="rounded-lg bg-surface-container-lowest border border-outline-variant/50 px-3 py-2.5 flex flex-col gap-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="material-symbols-outlined text-secondary text-[17px]">task_alt</span>
+                  <span id="cp-summary-text" class="text-[12px] font-medium text-on-surface truncate">Hôm nay: 0/0 xong</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[11px] text-outline">Đánh dấu nhanh:</span>
+                  <input id="cp-range-from" type="number" min="1" placeholder="Từ #" class="w-14 h-7 px-1.5 rounded bg-surface-container border border-outline-variant/70 font-mono-code text-[11px] text-on-surface text-center focus:outline-none focus:border-primary-container" />
+                  <span class="text-[11px] text-outline">→</span>
+                  <input id="cp-range-to" type="number" min="1" placeholder="Đến #" class="w-14 h-7 px-1.5 rounded bg-surface-container border border-outline-variant/70 font-mono-code text-[11px] text-on-surface text-center focus:outline-none focus:border-primary-container" />
+                  <button onclick="markCheckpointRange(true)" type="button" class="h-7 px-2.5 rounded-lg bg-secondary/20 border border-secondary/40 text-secondary text-[11px] font-semibold hover:bg-secondary hover:text-on-secondary transition-colors">
+                    Đánh Done
+                  </button>
+                  <button onclick="markCheckpointRange(false)" type="button" class="h-7 px-2 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors">
+                    Bỏ Done
+                  </button>
+                  <button onclick="resetTabProgress()" type="button" class="h-7 px-2.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/25 text-[11px] font-semibold flex items-center gap-1 transition-colors" title="Reset tiến độ DONE hôm nay của tab này để chạy lại từ đầu">
+                    <span class="material-symbols-outlined text-[14px]">restart_alt</span>
+                    <span>Reset hôm nay</span>
+                  </button>
+                </div>
+              </div>
+              <div class="w-full h-1.5 rounded-full bg-surface-container overflow-hidden">
+                <div id="cp-progress-bar" class="h-full bg-secondary transition-all duration-300" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="rounded-lg border border-outline-variant/50 overflow-hidden bg-surface-container-lowest">
+              <div class="max-h-64 overflow-y-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead id="csv-table-head" class="sticky top-0 bg-surface-container text-[11px] uppercase tracking-wider text-on-surface-variant border-b border-outline-variant/50">
+                    <tr>
+                      <th class="py-2 px-2 w-12 text-center">Done</th>
+                      <th class="py-2 px-2 w-10">#</th>
+                      <th class="py-2 px-3">Username</th>
+                      <th class="py-2 px-3 w-20">Mật khẩu</th>
+                      <th class="py-2 px-3 w-36">Trạng thái</th>
+                      <th class="py-2 px-3 w-24 text-center">Thu / Trồng</th>
+                      <th class="py-2 px-3">Ghi chú</th>
+                    </tr>
+                  </thead>
+                  <tbody id="csv-table-body" class="divide-y divide-outline-variant/30 text-[12px]"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Background Actions Toolbar -->
+          <div class="bg-surface-container-low border border-outline-variant/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <span class="text-[12px] font-medium text-on-surface-variant">Thao tác nhanh trên tab đang target</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btn-quick-tap" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-semibold hover:bg-primary-container hover:text-on-primary-container flex items-center gap-1.5 transition-colors" type="button">
+                <span class="material-symbols-outlined text-[16px]">ads_click</span>
+                <span>Tap thử tọa độ</span>
+              </button>
+              <button id="btn-quick-back" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-semibold hover:bg-surface-bright flex items-center gap-1.5 transition-colors" type="button">
+                <span class="material-symbols-outlined text-[16px]">arrow_back</span>
+                <span>Phím Back</span>
+              </button>
+              <button id="btn-quick-home" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-semibold hover:bg-surface-bright flex items-center gap-1.5 transition-colors" type="button">
+                <span class="material-symbols-outlined text-[16px]">home</span>
+                <span>Phím Home</span>
+              </button>
+              <button id="btn-quick-shot" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-semibold hover:bg-surface-bright flex items-center gap-1.5 transition-colors" type="button">
+                <span class="material-symbols-outlined text-[16px]">screenshot</span>
+                <span>Chụp màn hình</span>
+              </button>
+              <a href="/api/results/export" class="h-8 px-3 rounded-lg bg-secondary/15 border border-secondary/40 text-secondary text-[11px] font-semibold hover:bg-secondary hover:text-on-secondary flex items-center gap-1.5 transition-colors">
+                <span class="material-symbols-outlined text-[16px]">download</span>
+                <span>Xuất results.csv</span>
+              </a>
+              <a id="btn-quick-export-failed" href="/api/failed-accounts/export" class="h-8 px-3 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[11px] font-semibold hover:bg-amber-500 hover:text-black flex items-center gap-1.5 transition-colors">
+                <span class="material-symbols-outlined text-[16px]">warning</span>
+                <span id="quick-export-failed-label">Xuất file lỗi tab</span>
+              </a>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Bottom ADB Log Terminal -->
+      <section id="section-logs" class="bg-surface-container-low border border-outline-variant/50 rounded-xl overflow-hidden flex flex-col">
+        <div class="px-4 py-2.5 bg-surface-container flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-tertiary text-[18px]">terminal</span>
+            <h2 class="text-[14px] font-semibold text-on-surface">Nhật ký lệnh nền (ADB Log)</h2>
+          </div>
+          <div class="flex items-center gap-3">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none text-[11px] text-on-surface-variant">
+              <input id="chk-auto-scroll" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-primary-container cursor-pointer" />
+              <span>Tự cuộn</span>
+            </label>
+            <button id="btn-clear-log" class="h-7 px-2.5 rounded bg-surface-container-high text-on-surface-variant hover:text-error text-[11px] font-semibold flex items-center gap-1 transition-colors" type="button">
+              <span class="material-symbols-outlined text-[15px]">delete_sweep</span>
+              <span>Xóa log</span>
+            </button>
+          </div>
+        </div>
+        <div id="adb-log-stream" class="bg-surface-container-lowest px-4 py-3 font-mono-code text-[12px] space-y-1.5 max-h-48 overflow-y-auto"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Xem ảnh phóng to Hộp đen lỗi (Blackbox Lightbox) -->
+  <div id="blackbox-lightbox" class="hidden fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4" onclick="if (event.target === this) closeBlackboxLightbox();">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl max-w-4xl w-full p-4 flex flex-col gap-3 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <span id="blackbox-lightbox-title" class="font-mono-code text-[12px] text-primary truncate">Ảnh hộp đen chẩn đoán</span>
+        <button onclick="closeBlackboxLightbox()" type="button" class="text-on-surface-variant hover:text-on-surface">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div class="rounded-lg overflow-hidden bg-black border border-outline-variant/50 flex items-center justify-center">
+        <img id="blackbox-lightbox-img" src="" alt="Blackbox frame" class="max-h-[75vh] w-auto object-contain" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình Chức năng Điểm danh -->
+  <div id="config-checkin-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-xl p-5 flex flex-col gap-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng Điểm danh (chạy trước A)</h3>
+        <button id="btn-close-checkin-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Dòng CSV (0 = Acc đang mở)</label>
+          <input id="cfgc-acc-row" type="number" min="0" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Ngưỡng khớp OpenCV</label>
+          <input id="cfgc-thr" type="number" step="0.02" min="0.5" max="0.99" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Nhịp chụp (giây)</label>
+          <input id="cfgc-poll" type="number" step="0.1" min="0.2" max="5" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Kéo Nhiệm vụ (nhịp)</label>
+          <input id="cfgc-quest-scrolls" type="number" min="1" max="20" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Kéo Quà hôm nay (nhịp)</label>
+          <input id="cfgc-gift-scrolls" type="number" min="1" max="20" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Vuốt Vé mùa (nhịp)</label>
+          <input id="cfgc-pass-swipes" type="number" min="1" max="20" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Kéo Cửa hàng chậm (nhịp)</label>
+          <input id="cfgc-shop-scrolls" type="number" min="1" max="60" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Timeout vào Sảnh (giây)</label>
+          <input id="cfgc-lobby-timeout" type="number" min="30" max="600" step="15" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+      </div>
+
+      <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/50 p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-wheel" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">1. Vòng quay đầu ngày (1 lần rồi ESC)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-mail" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">2. Hộp thư (Nhận tất cả → Mở tất cả)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-quests" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">3. Nhiệm vụ hàng ngày (VIP + 3 KC tím)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-gift" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">4. Quà tặng hôm nay (chỉ +, bỏ QC)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-pass" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">5. Vé theo mùa (ô lấp lánh hàng dưới)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-shop" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+          <span class="text-[12px] text-on-surface">6. Cửa hàng (Mở hộp + Quà + 3 KC cuối trang)</span>
+        </label>
+      </div>
+
+      <div class="rounded-lg bg-amber-500/10 border border-amber-400/35 p-3 flex flex-col gap-2">
+        <span class="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">Sự kiện bổ sung (dễ bật/tắt khi đổi sự kiện)</span>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-little-mouse" type="checkbox" class="w-4 h-4 rounded accent-amber-400" />
+          <span class="text-[12px] text-on-surface">Chuột nhỏ xin chào (mở Sự kiện → Làng hộp nhạc, 7 ngày)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-snowfield" type="checkbox" class="w-4 h-4 rounded accent-amber-400" />
+          <span class="text-[12px] text-on-surface">Bảng điểm danh Đồng tuyết (mở Sự kiện → mục đầu tiên)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-christmas" type="checkbox" class="w-4 h-4 rounded accent-amber-400" />
+          <span class="text-[12px] text-on-surface">Lịch Quà Tặng Giáng Sinh (mở Sự kiện → kéo thanh bên trái)</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="cfgc-fast-growth" type="checkbox" class="w-4 h-4 rounded accent-amber-400" />
+          <span class="text-[12px] text-on-surface">Lớn nhanh như thổi (mở Sự kiện → tự bỏ qua nếu acc không có)</span>
+        </label>
+      </div>
+
+      <p class="text-[11px] text-secondary bg-secondary/10 border border-secondary/30 rounded-lg px-3 py-2">
+        Chạy xong Điểm danh sẽ <strong>KHÔNG đăng xuất</strong> — giữ nguyên nhân vật ở Sảnh chính để chạy nối tiếp Chức năng A (Thu hoạch).
+      </p>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-outline-variant/40">
+        <button id="btn-cancel-checkin-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
+        <button id="btn-save-checkin-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình Điểm danh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình Chức năng A (FSM 8 trạng thái) -->
+  <div id="config-a-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-xl p-5 flex flex-col gap-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng A — FSM Thu hoạch & Trồng cây</h3>
+        <button id="btn-close-a-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Tâm Joystick X</label>
+          <input id="cfga-jx" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Tâm Joystick Y</label>
+          <input id="cfga-jy" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div class="flex items-end">
+          <button id="btn-use-picked-joystick" type="button" class="h-8 w-full px-2 rounded-lg bg-surface-container-high text-tertiary text-[11px] font-medium hover:bg-surface-bright">
+            Dùng tọa độ vừa chọn
+          </button>
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Kéo dX (ngang)</label>
+          <input id="cfga-jdx" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Kéo dY (lên âm)</label>
+          <input id="cfga-jdy" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Giữ Joystick (ms)</label>
+          <input id="cfga-jhold" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Số nhịp đi tối đa</label>
+          <input id="cfga-walk-steps" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Số chậu tối đa</label>
+          <input id="cfga-max-pots" type="number" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Nhịp chụp (giây)</label>
+          <input id="cfga-poll" type="number" step="0.1" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Ngưỡng khớp OpenCV</label>
+          <input id="cfga-thr" type="number" step="0.02" min="0.5" max="0.99" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Chạy từ dòng CSV</label>
+          <input id="cfga-start-row" type="number" min="1" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Đến dòng (0 = hết)</label>
+          <input id="cfga-end-row" type="number" min="0" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Chờ thu hoạch (giây)</label>
+          <input id="cfga-harvest-delay" type="number" step="0.5" min="0.5" max="30" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Chờ mỗi cây trồng (giây)</label>
+          <input id="cfga-plant-delay" type="number" step="0.5" min="0.5" max="30" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1" title="Nếu acc xong sớm hơn mốc này sẽ giữ phiên đến đủ giờ rồi mới đăng xuất (390 = 6 phút 30s, 0 = tắt)">Giữ tối thiểu / acc (giây)</label>
+          <input id="cfga-min-acc-sec" type="number" step="30" min="0" max="3600" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-[11px] text-on-surface-variant mb-1">Tọa độ 3 chậu dự phòng (tùy chọn, dạng <span class="font-mono-code">x1,y1; x2,y2; x3,y3</span>)</label>
+        <input id="cfga-pots" type="text" placeholder="VD: 340,320; 480,320; 620,320" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-[12px] text-on-surface" />
+      </div>
+
+      <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+        <input id="cfga-run-checkin" type="checkbox" class="w-4 h-4 rounded accent-secondary" />
+        <span class="text-[12px] text-secondary font-medium">Chạy Điểm danh trước khi Thu hoạch (Combo nối tiếp cho từng acc CSV)</span>
+      </label>
+
+      <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+        <input id="cfga-skip-done-today" type="checkbox" class="w-4 h-4 rounded accent-tertiary" />
+        <span class="text-[12px] text-tertiary font-medium">Tự bỏ qua tài khoản đã XONG hôm nay (Resume tự động sau lỗi / tắt app)</span>
+      </label>
+
+      <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+        <input id="cfga-safe-blank" type="checkbox" class="w-4 h-4 rounded accent-primary-container" />
+        <span class="text-[12px] text-on-surface-variant">Tap thêm vùng trống an toàn khi dọn popup</span>
+      </label>
+
+      <div class="flex justify-end gap-2 pt-2 border-t border-outline-variant/40">
+        <button id="btn-cancel-a-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
+        <button id="btn-save-a-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình A</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình Chức năng B — Tự động Đập đá (Mining) -->
+  <div id="config-b-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-lg p-5 flex flex-col gap-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng B — Tự động Đập đá (Mining)</h3>
+          <p class="text-[11px] text-on-surface-variant">Tự chuyển Obby Race ↔ Zombie Virus • Tự sửa búa • Tự né đá giả & bấm Bảo quản</p>
+        </div>
+        <button id="btn-close-b-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-3 text-[12px]">
+        <div class="col-span-2">
+          <label class="block text-[11px] text-on-surface-variant mb-1">Chế độ điều hướng chuyển khu</label>
+          <select id="cfgb-nav-mode" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface">
+            <option value="robot">AI Robot Hút Bụi (Lưới A* + tự học vật cản &amp; mỏ đá)</option>
+            <option value="fixed">Lộ trình cố định (Khu 1 → Mẹo trái 8s Khu 5 → Khu 6 → Khu 4)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Khu vực bắt đầu</label>
+          <select id="cfgb-start-zone" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface">
+            <option value="OBBY_RACE">Obby Race</option>
+            <option value="ZOMBIE_VIRUS">Zombie Virus</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Mục tiêu số viên đá (0 = vô hạn)</label>
+          <input id="cfgb-max-rocks" type="number" min="0" max="10000" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Đổi khu nếu không thấy đá (giây)</label>
+          <input id="cfgb-zone-switch" type="number" min="15" max="600" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Ô hotbar chứa búa (1-8, 0 = tắt)</label>
+          <input id="cfgb-hammer-slot" type="number" min="0" max="8" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Thời gian tối đa đập 1 đá (giây)</label>
+          <input id="cfgb-max-mine" type="number" min="8" max="120" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Số lần đập hụt → bỏ qua đá giả</label>
+          <input id="cfgb-max-miss" type="number" min="1" max="10" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Nút Đập búa X / Y</label>
+          <div class="grid grid-cols-2 gap-1.5">
+            <input id="cfgb-hx" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+            <input id="cfgb-hy" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Joystick X / Y</label>
+          <div class="grid grid-cols-2 gap-1.5">
+            <input id="cfgb-jx" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+            <input id="cfgb-jy" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div class="col-span-2">
+          <label class="block text-[11px] text-on-surface-variant mb-1" title="Riêng tab Đập đá mặc định 360 phút (6 giờ) mới reboot xả RAM 1 lần; đặt 0 để tắt định kỳ">Chu kỳ clean/xả RAM tab Đập đá (phút — mặc định 360 = 6 giờ)</label>
+          <input id="cfgb-reboot-min" type="number" min="0" max="720" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button id="btn-cancel-b-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
+        <button id="btn-save-b-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình B</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Mini-map AI Robot Hút Bụi (Bản đồ phân khu Vàng/Đỏ tỷ lệ thật + A* 20px) -->
+  <div id="robot-map-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-4xl p-5 flex flex-col gap-3 shadow-2xl max-h-[94vh] overflow-y-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-[15px] font-semibold text-on-surface">Bản đồ AI Robot Hút Bụi (Phân khu Vàng/Đỏ &amp; A* 20px)</h3>
+          <p id="robot-map-subtitle" class="text-[11px] text-on-surface-variant">Click trực tiếp vào bất kỳ ô lưới 20px nào để khóa Tường đỏ / mở khóa thủ công • Lưu bền trong data/mining_robot_map.json</p>
+        </div>
+        <button onclick="closeRobotMapModal()" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="flex items-center gap-1.5">
+          <button id="btn-rmap-obby" onclick="setRobotMapZone('OBBY_RACE')" type="button" class="h-7 px-3 rounded-full text-[11px] font-semibold bg-primary-container text-on-primary-container">Obby Race (4 Vàng / 5 Đỏ)</button>
+          <button id="btn-rmap-zombie" onclick="setRobotMapZone('ZOMBIE_VIRUS')" type="button" class="h-7 px-3 rounded-full text-[11px] font-semibold bg-surface-container-high text-on-surface-variant">Zombie Virus (Nhà Ma)</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="robot-map-stats" class="font-mono-code text-[11px] text-secondary"></span>
+          <button onclick="resetRobotMap()" type="button" class="h-7 px-2.5 rounded-lg bg-error-container/70 text-on-error-container hover:bg-error-container text-[11px] font-semibold">Reset bộ nhớ học</button>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 flex-wrap text-[10px] text-on-surface-variant">
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-yellow-400/20 border-2 border-yellow-400 inline-block"></span>Khu Vàng khai thác</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-rose-700/75 border-2 border-red-500 inline-block"></span>Khu Đỏ cấm (tường)</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-amber-950/80 border border-dashed border-amber-400/80 inline-block"></span>Vùng đệm rìa (Margin)</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-emerald-500/60 border border-emerald-300 inline-block"></span>Ô đã quét</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded bg-amber-400/70 border border-amber-200 inline-block"></span>Mỏ hay ra đá</span>
+        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-cyan-300 inline-block"></span>Robot + Hướng</span>
+        <span class="inline-flex items-center gap-1"><span class="w-3 h-0.5 bg-cyan-400 inline-block"></span>Đường A*</span>
+      </div>
+      <div id="robot-map-grid-wrap" class="rounded-xl bg-surface-container-lowest border border-outline-variant/50 p-3"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình Chức năng C / D -->
+  <div id="config-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-md p-5 flex flex-col gap-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-title" class="text-[15px] font-semibold text-on-surface">Cấu hình chức năng</h3>
+        <button id="btn-close-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-[12px] text-on-surface-variant mb-1">Tên hiển thị</label>
+          <input id="cfg-name" type="text" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface focus:outline-none focus:border-primary-container" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[12px] text-on-surface-variant mb-1">Loại thao tác</label>
+            <select id="cfg-action-type" class="w-full h-9 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface">
+              <option value="tap">Tap tọa độ nền</option>
+              <option value="key">Phím cứng Android</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[12px] text-on-surface-variant mb-1">Mã phím (nếu dùng Phím)</label>
+            <input id="cfg-keycode" type="text" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[12px] text-on-surface-variant mb-1">Tọa độ X</label>
+            <input id="cfg-x" type="number" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+          <div>
+            <label class="block text-[12px] text-on-surface-variant mb-1">Tọa độ Y</label>
+            <input id="cfg-y" type="number" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div>
+          <button id="btn-use-picked" type="button" class="text-[12px] text-tertiary hover:underline">
+            Lấy tọa độ vừa click trên ảnh preview
+          </button>
+        </div>
+        <div>
+          <label id="cfg-param-label" class="block text-[12px] text-on-surface-variant mb-1">Chu kỳ / Độ trễ</label>
+          <input id="cfg-param" type="number" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button id="btn-cancel-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
+        <button id="btn-save-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình đường dẫn ADB -->
+  <div id="adb-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-lg p-5 flex flex-col gap-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình đường dẫn adb.exe (LDPlayer)</h3>
+        <button id="btn-close-adb" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div>
+        <label class="block text-[12px] text-on-surface-variant mb-1">Đường dẫn tới file adb.exe</label>
+        <input id="input-adb-path" type="text" class="w-full h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-[12px] text-on-surface focus:outline-none focus:border-primary-container" />
+        <p class="mt-2 text-[11px] text-outline">Mặc định LDPlayer nằm ở <span class="font-mono-code">C:\LDPlayer\LDPlayer14\adb.exe</span> hoặc <span class="font-mono-code">LDPlayer9\adb.exe</span>.</p>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button id="btn-cancel-adb" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant text-[12px]">Đóng</button>
+        <button id="btn-save-adb" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu & Quét lại</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let appState = null;
+    let currentFilter = 'all';
+    let currentTplGroup = 'all'; // 'all' | 'checkin' | 'harvest'
+    let currentCsvView = 'main'; // 'main' | 'failed'
+    let previewMode = 'pick'; // 'pick' | 'crop'
+    let pickedX = 480;
+    let pickedY = 270;
+    let editingFeatureId = null;
+    let tplListCollapsed = false;
+    let robotMapZone = 'OBBY_RACE';
+
+    // State cho công cụ kéo cắt ảnh mẫu
+    let isDragging = false;
+    let dragStartPx = null; // {x, y} tương đối trong #preview-frame
+    let pendingCrop = null; // {x1, y1, x2, y2} theo tọa độ gốc Android
+    let templateOptionsKeySig = '';
+
+    function showToast(message, type = 'ok') {
+      const box = document.getElementById('toast-box');
+      const styles = {
+        ok: 'bg-surface-container-high border-secondary/70 text-secondary',
+        error: 'bg-error-container border-error text-on-error-container',
+        info: 'bg-surface-container-high border-primary-container text-primary',
+      };
+      box.className = `fixed bottom-5 right-5 z-[60] max-w-sm px-4 py-2.5 rounded-lg border shadow-2xl text-[12px] font-medium ${styles[type] || styles.info}`;
+      box.textContent = message;
+      clearTimeout(box._timer);
+      box._timer = setTimeout(() => box.classList.add('hidden'), 3200);
+    }
+
+    function scrollToSection(id) {
+      const el = document.getElementById(id);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    async function api(path, method = 'GET', body = null) {
+      const opts = { method, headers: {} };
+      if (body !== null) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      return await res.json();
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    // Tính khung chữ nhật thực tế của ảnh bên trong #preview-frame (trừ viền đen object-contain)
+    function getRenderedImageBox() {
+      const frame = document.getElementById('preview-frame');
+      const img = document.getElementById('preview-img');
+      const fRect = frame.getBoundingClientRect();
+      const [sw, sh] = (appState && appState.screen_size) || [960, 540];
+      const natW = img.naturalWidth || sw;
+      const natH = img.naturalHeight || sh;
+
+      const frameRatio = fRect.width / fRect.height;
+      const imgRatio = natW / natH;
+      let drawW = fRect.width, drawH = fRect.height, offX = 0, offY = 0;
+
+      if (imgRatio > frameRatio) {
+        drawW = fRect.width;
+        drawH = fRect.width / imgRatio;
+        offY = (fRect.height - drawH) / 2;
+      } else {
+        drawH = fRect.height;
+        drawW = fRect.height * imgRatio;
+        offX = (fRect.width - drawW) / 2;
+      }
+      return { fRect, offX, offY, drawW, drawH, sw: natW, sh: natH };
+    }
+
+    function clientToAndroidCoords(clientX, clientY) {
+      const box = getRenderedImageBox();
+      const relX = Math.max(0, Math.min(box.drawW, clientX - box.fRect.left - box.offX));
+      const relY = Math.max(0, Math.min(box.drawH, clientY - box.fRect.top - box.offY));
+      return {
+        ax: Math.round((relX / box.drawW) * box.sw),
+        ay: Math.round((relY / box.drawH) * box.sh),
+        fx: box.offX + relX,
+        fy: box.offY + relY,
+        fWidth: box.fRect.width,
+        fHeight: box.fRect.height,
+      };
+    }
+
+    function setPreviewMode(mode) {
+      previewMode = mode;
+      const pickBtn = document.getElementById('mode-pick');
+      const cropBtn = document.getElementById('mode-crop');
+      const pickCtrl = document.getElementById('pick-controls');
+      const cropCtrl = document.getElementById('crop-controls');
+      const activeCls = 'px-2 py-1 rounded-md text-[11px] font-semibold bg-primary-container text-on-primary-container transition-colors';
+      const idleCls = 'px-2 py-1 rounded-md text-[11px] font-semibold text-on-surface-variant hover:text-on-surface transition-colors';
+
+      if (mode === 'crop') {
+        cropBtn.className = activeCls;
+        pickBtn.className = idleCls;
+        pickCtrl.classList.add('hidden');
+        cropCtrl.classList.remove('hidden');
+        document.getElementById('crosshair-marker').classList.add('hidden');
+      } else {
+        pickBtn.className = activeCls;
+        cropBtn.className = idleCls;
+        cropCtrl.classList.add('hidden');
+        pickCtrl.classList.remove('hidden');
+        document.getElementById('crop-box').classList.add('hidden');
+        pendingCrop = null;
+      }
+    }
+
+    function selectTemplateForCrop(key) {
+      setPreviewMode('crop');
+      const sel = document.getElementById('select-template-key');
+      sel.value = key;
+      scrollToSection('section-templates');
+      showToast(`Đang chọn mẫu '${key}' — hãy kéo chuột trên ảnh preview để cắt.`, 'info');
+    }
+
+    function statusBadgeHtml(status) {
+      const map = {
+        'Xong': 'bg-secondary/15 text-secondary border-secondary/30',
+        'Xong (Thủ công)': 'bg-tertiary/15 text-tertiary border-tertiary/40',
+        'Đang chạy': 'bg-primary-container/20 text-primary border-primary/40',
+        'Bỏ qua': 'bg-amber-500/15 text-amber-300 border-amber-400/30',
+        'Cần xử lý thủ công': 'bg-amber-500/20 text-amber-300 border-amber-400/50',
+        'Lỗi': 'bg-error-container/60 text-error border-error/40',
+        'Bị hạn chế': 'bg-rose-500/20 text-rose-300 border-rose-400/50',
+        'Đã dừng': 'bg-surface-container-high text-outline border-outline-variant/40',
+      };
+      const cls = map[status] || 'bg-surface-container-high text-on-surface-variant border-outline-variant/30';
+      return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${cls}">${escapeHtml(status || 'Chờ')}</span>`;
+    }
+
+    function renderState(state) {
+      appState = state;
+      const [sw, sh] = state.screen_size || [960, 540];
+      document.getElementById('preview-res').textContent = `${sw}×${sh}`;
+      document.getElementById('nav-csv-badge').textContent = String(state.accounts_count || 0);
+      document.getElementById('nav-tpl-badge').textContent = `${state.templates_ready}/${state.templates_total}`;
+      document.getElementById('csv-count-label').textContent = String(state.accounts_count || 0);
+      const failedLbl = document.getElementById('failed-count-label');
+      if (failedLbl) failedLbl.textContent = String(state.failed_count || 0);
+      const sm = state.system_metrics || {};
+      const bbCnt = sm.debug_snapshots_count ?? (state.debug_snapshots ? state.debug_snapshots.length : 0);
+      const bbLbl = document.getElementById('blackbox-count-label');
+      if (bbLbl) bbLbl.textContent = String(bbCnt);
+      const navBb = document.getElementById('nav-blackbox-badge');
+      if (navBb) navBb.textContent = String(bbCnt);
+
+      // Fleet Overview & System Telemetry Strip
+      const ramPct = sm.ram_percent;
+      const ramTextEl = document.getElementById('metric-ram-text');
+      const ramBarEl = document.getElementById('metric-ram-bar');
+      if (ramTextEl && ramBarEl) {
+        if (typeof ramPct === 'number' && Number.isFinite(ramPct)) {
+          ramTextEl.textContent = `${ramPct.toFixed(1)}%`;
+          ramBarEl.style.width = `${Math.min(100, Math.max(0, ramPct))}%`;
+          const ramColor = ramPct >= 85 ? 'bg-error' : (ramPct >= 70 ? 'bg-amber-400' : 'bg-secondary');
+          const ramTxtColor = ramPct >= 85 ? 'text-error' : (ramPct >= 70 ? 'text-amber-300' : 'text-secondary');
+          ramTextEl.className = `font-mono-code font-semibold ${ramTxtColor}`;
+          ramBarEl.className = `h-full ${ramColor} transition-all duration-300`;
+        } else {
+          ramTextEl.textContent = 'N/A';
+        }
+      }
+      const tabsTxt = document.getElementById('metric-tabs-text');
+      if (tabsTxt) tabsTxt.textContent = `${sm.running_tabs || 0} / ${sm.online_tabs || 0} online`;
+      const doneTxt = document.getElementById('metric-fleet-done');
+      if (doneTxt) doneTxt.textContent = `${sm.fleet_done_today || 0} / ${sm.fleet_total_csv || 0}`;
+      const rocksTxt = document.getElementById('metric-fleet-rocks');
+      if (rocksTxt) rocksTxt.textContent = `${sm.fleet_rocks_mined || 0} viên`;
+      const failTxt = document.getElementById('metric-fleet-fail');
+      if (failTxt) failTxt.textContent = String(sm.fleet_failed || 0);
+      const bbMetric = document.getElementById('metric-blackbox-cnt');
+      if (bbMetric) bbMetric.textContent = `${bbCnt} vụ`;
+      const btnFleetPause = document.getElementById('btn-fleet-pause-resume');
+      if (btnFleetPause) {
+        const allPaused = (sm.running_tabs || 0) > 0 && (sm.paused_tabs || 0) >= (sm.running_tabs || 0);
+        btnFleetPause.innerHTML = allPaused
+          ? '<span class="material-symbols-outlined text-[15px]">play_circle</span><span>Tiếp tục toàn đội</span>'
+          : '<span class="material-symbols-outlined text-[15px]">pause_circle</span><span>Tạm dừng toàn đội</span>';
+      }
+
+      const adbFooter = document.getElementById('adb-footer-status');
+      if (state.adb_valid) {
+        adbFooter.className = 'inline-flex items-center gap-1.5 text-secondary';
+        adbFooter.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>Sẵn sàng';
+      } else {
+        adbFooter.className = 'inline-flex items-center gap-1.5 text-error';
+        adbFooter.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-error"></span>Thiếu adb.exe';
+      }
+
+      const activeDev = state.devices.find(d => d.serial === state.target_serial);
+      const headerDot = document.getElementById('header-target-dot');
+      const headerText = document.getElementById('header-target-text');
+      const workspaceTitle = document.getElementById('workspace-title');
+
+      if (activeDev) {
+        headerDot.className = 'w-2 h-2 rounded-full bg-secondary shadow-[0_0_8px_#4edea3] shrink-0';
+        headerText.innerHTML = `Đang target: <strong>${escapeHtml(activeDev.name)}</strong> (${escapeHtml(activeDev.serial)}) • ${sw}×${sh} • <span class="text-secondary">Đã kết nối</span>`;
+        workspaceTitle.textContent = `Bảng điều khiển • ${activeDev.name} (${activeDev.serial})`;
+      } else {
+        headerDot.className = 'w-2 h-2 rounded-full bg-outline shrink-0';
+        headerText.innerHTML = `Chưa kết nối tab LDPlayer nào • <span class="text-outline">Bật Gỡ lỗi ADB (960×540 DPI 160)</span>`;
+        workspaceTitle.textContent = 'Bảng điều khiển • Chưa có tab target';
+      }
+
+      // Render LDPlayer Tabs List (hiển thị trạng thái chạy song song từng tab)
+      document.getElementById('tab-list-title').textContent = `Danh sách Tab LDPlayer (${state.devices.length})`;
+      const tabList = document.getElementById('tab-list');
+
+      if (!state.devices.length) {
+        tabList.innerHTML = `
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/50 p-3 text-[12px] text-on-surface-variant leading-relaxed">
+            Chưa phát hiện tab LDPlayer nào.<br/>
+            Bật <strong>Cài đặt → Khác → Gỡ lỗi ADB → Mở kết nối cục bộ</strong> (khóa <strong>960×540 DPI 160</strong>), khởi động lại tab rồi bấm <strong>Quét Tab</strong>.
+          </div>
+        `;
+      } else {
+        tabList.innerHTML = state.devices.map(dev => {
+          const isTarget = dev.serial === state.target_serial;
+          const cardCls = isTarget
+            ? 'bg-surface-container-high border border-primary-container/70 shadow-md'
+            : 'bg-surface-container border border-transparent hover:bg-surface-container-high';
+          const badge = isTarget
+            ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[10px] font-bold uppercase">ĐANG TARGET</span>`
+            : dev.online
+              ? `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full bg-secondary/15 text-secondary text-[10px] font-semibold">Sẵn sàng</span>`
+              : `<span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full bg-surface-container-high text-outline text-[10px] font-semibold">${escapeHtml(dev.state)}</span>`;
+          const csvMini = dev.csv_is_custom
+            ? `<div class="mt-1 font-mono-code text-[10px] text-amber-300 truncate" title="File CSV riêng cho tab này">CSV riêng: ${escapeHtml(dev.csv_label || '')} (${dev.csv_count || 0} acc)</div>`
+            : `<div class="mt-1 font-mono-code text-[10px] text-outline truncate" title="Đang dùng file chung data/accounts.csv">CSV chung: ${escapeHtml(dev.csv_label || 'accounts.csv')} (${dev.csv_count || 0} acc)</div>`;
+          const doneCnt = dev.done_today_count || 0;
+          const totalCnt = dev.csv_count || 0;
+          const failCnt = dev.failed_count || 0;
+          const cpMini = totalCnt > 0
+            ? (doneCnt >= totalCnt
+                ? `<div class="mt-0.5 font-mono-code text-[10px] text-secondary truncate">Hôm nay: ${doneCnt}/${totalCnt} xong ✓${failCnt > 0 ? ` • Lỗi: ${failCnt}` : ''}</div>`
+                : `<div class="mt-0.5 font-mono-code text-[10px] ${doneCnt > 0 ? 'text-tertiary' : 'text-outline'} truncate">Hôm nay: ${doneCnt}/${totalCnt} xong${dev.next_username ? ` • Tiếp: #${dev.next_index} (${escapeHtml(dev.next_username)})` : ''}${failCnt > 0 ? ` • Lỗi: ${failCnt}` : ''}</div>`)
+            : '';
+          const fsmMini = dev.checkin_on
+            ? `<div class="mt-1 font-mono-code text-[10px] text-secondary truncate">Điểm danh: ${escapeHtml(dev.checkin_state)}${dev.any_paused ? ' • TẠM DỪNG' : ''}</div>`
+            : dev.feature_a_on
+              ? `<div class="mt-1 font-mono-code text-[10px] text-tertiary truncate">FSM A: ${escapeHtml(dev.fsm_state)} ${dev.acc_progress ? `• Acc ${escapeHtml(dev.acc_progress)}` : ''}${dev.any_paused ? ' • TẠM DỪNG' : ''}</div>`
+              : dev.feature_b_on
+                ? `<div class="mt-1 font-mono-code text-[10px] text-amber-300 truncate">Đập đá B: ${escapeHtml(dev.mining_state || 'RUNNING')} • ${dev.mining_rocks || 0} viên${dev.any_paused ? ' • TẠM DỪNG' : ''}</div>`
+                : '';
+          return `
+            <div onclick="selectTarget('${escapeHtml(dev.serial)}')" class="relative overflow-hidden rounded-lg p-3 cursor-pointer transition-all ${cardCls}">
+              ${isTarget ? '<div class="absolute left-0 top-0 bottom-0 w-1 bg-primary-container"></div>' : ''}
+              <div class="flex items-start justify-between gap-2 ${isTarget ? 'pl-1.5' : ''}">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full ${dev.online ? 'bg-secondary' : 'bg-outline'} shrink-0"></span>
+                    <span class="font-semibold text-on-surface truncate">${escapeHtml(dev.name)}</span>
+                  </div>
+                  <div class="mt-1 flex items-center gap-2 flex-wrap">
+                    <span class="font-mono-code text-[11px] text-primary bg-surface-container-lowest px-1.5 py-0.5 rounded">${escapeHtml(dev.serial)}</span>
+                    <span class="text-[11px] ${dev.active_count > 0 ? 'text-secondary font-medium' : 'text-outline'}">${dev.active_count} đang bật</span>
+                  </div>
+                  ${csvMini}
+                  ${cpMini}
+                  ${fsmMini}
+                </div>
+                ${badge}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // Update filter counters
+      const activeCount = state.features.filter(f => f.enabled).length;
+      const total = state.features.length;
+      const offCount = total - activeCount;
+      document.querySelector('[data-filter="all"]').textContent = `Tất cả (${total})`;
+      document.querySelector('[data-filter="on"]').textContent = `Đang bật (${activeCount})`;
+      document.querySelector('[data-filter="off"]').textContent = `Đã tắt (${offCount})`;
+
+      // Render Feature Cards (CHECKIN trước A, B, C, D)
+      const hStat = state.harvest_status || {};
+      const cStat = state.checkin_status || {};
+      const cSum = cStat.summary || {};
+      const cCfg = state.checkin_config || {};
+      const mStat = state.mining_status || {};
+      const mSum = mStat.summary || {};
+      const mCfg = state.mining_config || {};
+      const grid = document.getElementById('feature-grid');
+      const filtered = state.features.filter(f => {
+        if (currentFilter === 'on') return f.enabled;
+        if (currentFilter === 'off') return !f.enabled;
+        return true;
+      });
+
+      grid.innerHTML = filtered.map(f => {
+        const on = f.enabled;
+        const paused = !!f.paused && on;
+        const isA = f.id === 'A';
+        const isB = f.id === 'B';
+        const isCheckin = f.id === 'CHECKIN';
+        const fsmBlock = isCheckin ? `
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">State:</span>
+              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-secondary/20 text-secondary' : 'bg-surface-container text-on-surface-variant'} font-semibold">${escapeHtml(cStat.state || 'IDLE')}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Quay / Thư / Quà:</span>
+              <span class="text-primary font-semibold">${cSum.wheel_spun || 0} • ${cSum.mail_claimed || 0} • ${cSum.gift_claimed || 0}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">NV / Vé mùa / Shop:</span>
+              <span class="text-secondary">NV:${(cSum.quest_instant || 0) + (cSum.quest_claimed || 0)} (KC:${cSum.quest_diamond || 0}) • Vé:${cSum.pass_claimed || 0} • Shop:${cSum.shop_claimed || 0}</span>
+            </div>
+            <label class="mt-1 pt-1.5 border-t border-outline-variant/30 flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" ${cCfg.enable_snowfield_event !== false ? 'checked' : ''} onchange="toggleSnowfieldEvent(this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${cCfg.enable_snowfield_event !== false ? 'text-amber-300' : 'text-on-surface-variant'}">Sự kiện bổ sung: Điểm danh Đồng tuyết</span>
+              </span>
+              ${(cSum.snowfield_claimed || 0) > 0 ? `<span class="font-mono-code text-[10px] text-secondary">ĐT:${cSum.snowfield_claimed}</span>` : ''}
+            </label>
+            <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" ${cCfg.enable_little_mouse_event !== false ? 'checked' : ''} onchange="toggleLittleMouseEvent(this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${cCfg.enable_little_mouse_event !== false ? 'text-amber-300' : 'text-on-surface-variant'}">Sự kiện bổ sung: Chuột nhỏ xin chào</span>
+              </span>
+              ${(cSum.little_mouse_claimed || 0) > 0 ? `<span class="font-mono-code text-[10px] text-secondary">CN:${cSum.little_mouse_claimed}</span>` : ''}
+            </label>
+            <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" ${cCfg.enable_christmas_event !== false ? 'checked' : ''} onchange="toggleChristmasEvent(this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${cCfg.enable_christmas_event !== false ? 'text-amber-300' : 'text-on-surface-variant'}">Sự kiện bổ sung: Quà Giáng Sinh</span>
+              </span>
+              ${(cSum.christmas_claimed || 0) > 0 ? `<span class="font-mono-code text-[10px] text-secondary">GS:${cSum.christmas_claimed}</span>` : ''}
+            </label>
+            <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" ${cCfg.enable_fast_growth_event !== false ? 'checked' : ''} onchange="toggleFastGrowthEvent(this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${cCfg.enable_fast_growth_event !== false ? 'text-amber-300' : 'text-on-surface-variant'}">Sự kiện bổ sung: Lớn nhanh như thổi</span>
+              </span>
+              ${(cSum.fast_growth_claimed || 0) > 0 ? `<span class="font-mono-code text-[10px] text-secondary">LN:${cSum.fast_growth_claimed}</span>` : ''}
+            </label>
+          </div>
+        ` : isA ? `
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">State:</span>
+              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-tertiary/15 text-tertiary' : 'bg-surface-container text-on-surface-variant'} font-semibold">${escapeHtml(hStat.state || 'IDLE')}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Tiến độ phiên:</span>
+              <span class="text-primary font-semibold">Acc ${hStat.current_acc_idx || 0}/${hStat.total_acc || 0}${hStat.current_username ? ` (${escapeHtml(hStat.current_username)})` : ''}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Ngày game (${escapeHtml((state.checkpoint && state.checkpoint.date) || '')} • 07:00):</span>
+              <span class="text-secondary font-semibold truncate">${(state.checkpoint && state.checkpoint.done_count) || 0}/${(state.checkpoint && state.checkpoint.total_count) || (state.accounts_count || 0)} xong${state.checkpoint && state.checkpoint.next_username ? ` • Tiếp #${state.checkpoint.next_index}` : ((state.accounts_count || 0) > 0 ? ' ✓' : '')}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Kết quả phiên:</span>
+              <span class="text-secondary">Thu: ${hStat.harvested_total || 0} • Trồng: ${hStat.planted_total || 0}</span>
+            </div>
+            <label class="mt-1 pt-1.5 border-t border-outline-variant/30 flex items-center gap-2 cursor-pointer select-none">
+              <input type="checkbox" ${state.harvest_config.run_checkin_before_harvest ? 'checked' : ''} onchange="toggleComboCheckin(this.checked)" class="w-3.5 h-3.5 rounded accent-secondary cursor-pointer" />
+              <span class="text-[11px] font-medium ${state.harvest_config.run_checkin_before_harvest ? 'text-secondary' : 'text-on-surface-variant'}">Chạy Điểm danh → Thu hoạch (Combo CSV)</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer select-none">
+              <input type="checkbox" ${state.harvest_config.skip_done_today !== false ? 'checked' : ''} onchange="toggleSkipDoneToday(this.checked)" class="w-3.5 h-3.5 rounded accent-tertiary cursor-pointer" />
+              <span class="text-[11px] font-medium ${state.harvest_config.skip_done_today !== false ? 'text-tertiary' : 'text-on-surface-variant'}">Tự bỏ qua acc đã XONG hôm nay (Resume)</span>
+            </label>
+            <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span class="flex items-center gap-2">
+                <input type="checkbox" ${state.harvest_config.use_failed_accounts ? 'checked' : ''} onchange="toggleUseFailedAccounts(this.checked)" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${state.harvest_config.use_failed_accounts ? 'text-amber-300' : 'text-on-surface-variant'}">Chỉ chạy lại acc lỗi tab này (${state.failed_count || 0} acc)</span>
+              </span>
+              ${(state.failed_count || 0) > 0 ? `<button onclick="event.preventDefault(); setCsvView('failed'); scrollToSection('section-csv');" type="button" class="text-[10px] font-semibold text-amber-300 hover:underline">Xem</button>` : ''}
+            </label>
+          </div>
+        ` : isB ? `
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">State / Khu:</span>
+              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-secondary/20 text-secondary' : 'bg-surface-container text-on-surface-variant'} font-semibold">${escapeHtml(mStat.state || 'IDLE')} • ${escapeHtml(mSum.zone_label || (mCfg.start_zone === 'ZOMBIE_VIRUS' ? 'Zombie Virus' : 'Obby Race'))}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Đá đập / Sửa / Đổi khu:</span>
+              <span class="text-secondary font-semibold">${mSum.rocks_mined || 0} viên • ${mSum.repairs_done || 0} • ${mSum.zone_switches || 0}</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/25">
+              <span class="text-[11px] text-on-surface-variant">Chế độ chạy:</span>
+              <select onchange="quickSetMiningNavMode(this.value)" class="h-6 px-2 rounded bg-surface-container border border-outline-variant/50 text-[11px] text-cyan-200 font-medium cursor-pointer">
+                <option value="robot" ${(mCfg.nav_mode || 'robot') === 'robot' ? 'selected' : ''}>AI Robot Hút Bụi (Tự học)</option>
+                <option value="fixed" ${mCfg.nav_mode === 'fixed' ? 'selected' : ''}>Lộ trình cố định (Khu 5→6→4)</option>
+              </select>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-on-surface-variant">Khu bắt đầu:</span>
+              <div class="flex items-center gap-1.5">
+                <select onchange="quickSetMiningZone(this.value)" class="h-6 px-2 rounded bg-surface-container border border-outline-variant/50 text-[11px] text-on-surface cursor-pointer">
+                  <option value="OBBY_RACE" ${mCfg.start_zone !== 'ZOMBIE_VIRUS' ? 'selected' : ''}>Obby Race</option>
+                  <option value="ZOMBIE_VIRUS" ${mCfg.start_zone === 'ZOMBIE_VIRUS' ? 'selected' : ''}>Zombie Virus</option>
+                </select>
+                <button onclick="openRobotMapModal()" type="button" class="h-6 px-2 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30 text-[10px] font-semibold">Bản đồ AI</button>
+              </div>
+            </div>
+            ${state.robot_map ? `
+              <div class="flex items-center justify-between gap-2 font-mono-code text-[10px] text-outline pt-0.5">
+                <span>Phủ Obby: <strong class="text-cyan-300">${((state.robot_map.zones && state.robot_map.zones.OBBY_RACE && state.robot_map.zones.OBBY_RACE.coverage_pct) || 0)}%</strong></span>
+                <span>Đã học: <strong class="text-amber-300">${state.robot_map.total_rocks_learned || 0} đá</strong> • <strong class="text-rose-300">${state.robot_map.total_learned_walls || 0} tường</strong></span>
+              </div>
+            ` : ''}
+          </div>
+        ` : '';
+
+        const metaFooter = isCheckin
+          ? `Không đăng xuất • Ngưỡng ${cCfg.match_threshold ?? 0.8} • Mẫu ĐD ${state.templates_checkin_ready || 0}/${state.templates_checkin_total || 15}`
+          : isA
+            ? `Joystick (${state.harvest_config.joystick_x}, ${state.harvest_config.joystick_y}) • Ngưỡng ${state.harvest_config.match_threshold}${(state.harvest_config.min_account_duration_sec || 0) > 0 ? ` • Tối thiểu ${(state.harvest_config.min_account_duration_sec / 60).toFixed(1).replace(/\.0$/, '')}p/acc` : ''}`
+            : isB
+              ? `Đập (${mCfg.hit_x ?? 763}, ${mCfg.hit_y ?? 336}) • Búa ô #${mCfg.hammer_slot ?? 1} • Mẫu Đá ${state.templates_mining_ready || 0}/${state.templates_mining_total || 4}`
+              : (f.action_type === 'tap' ? `Tap (${f.tap_x}, ${f.tap_y})` : f.keycode);
+
+        return `
+          <article class="bg-surface-container border ${paused ? 'border-amber-400/70' : (on ? 'border-secondary/50' : 'border-outline-variant/40')} rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors hover:bg-surface-container-high/80">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-start gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-lg ${paused ? 'bg-amber-500/20 text-amber-300' : (on ? 'bg-secondary/15 text-secondary' : 'bg-surface-container-high text-on-surface-variant')} flex items-center justify-center shrink-0">
+                  <span class="material-symbols-outlined text-[22px]">${escapeHtml(f.icon)}</span>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-1.5 py-0.5 rounded bg-surface-container-lowest font-mono-code text-[11px] ${on ? 'text-primary' : 'text-on-surface-variant'}">${escapeHtml(f.code)}</span>
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${paused ? 'bg-amber-500/20 text-amber-300' : (on ? 'bg-secondary/15 text-secondary' : 'bg-surface-container-high text-outline')}">
+                      <span class="w-1.5 h-1.5 rounded-full ${paused ? 'bg-amber-400' : (on ? 'bg-secondary' : 'bg-outline')}"></span>
+                      <span>${paused ? 'Đang tạm dừng' : (on ? 'Đang chạy' : 'Đã tắt')}</span>
+                    </span>
+                  </div>
+                  <h3 class="mt-1.5 text-[14px] font-semibold text-on-surface leading-snug">${escapeHtml(f.name)}</h3>
+                  <p class="mt-0.5 text-[12px] text-on-surface-variant leading-relaxed">${escapeHtml(f.description)}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                ${(on && (isA || isB || isCheckin)) ? `
+                  <button onclick="pauseFeature('${escapeHtml(f.id)}')" type="button"
+                    class="h-7 px-2.5 rounded-lg ${paused ? 'bg-secondary text-on-secondary hover:bg-secondary/90' : 'bg-amber-500/20 border border-amber-400/50 text-amber-300 hover:bg-amber-500/30'} text-[11px] font-semibold flex items-center gap-1 transition-colors">
+                    <span class="material-symbols-outlined text-[15px]">${paused ? 'play_arrow' : 'pause'}</span>
+                    <span>${paused ? 'Tiếp tục' : 'Tạm dừng'}</span>
+                  </button>
+                ` : ''}
+                <button onclick="toggleFeature('${escapeHtml(f.id)}')" role="switch" aria-checked="${on}" type="button"
+                  class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full ${on ? 'bg-secondary' : 'bg-surface-container-lowest border border-outline-variant'} transition-colors duration-200 p-0.5">
+                  <span class="pointer-events-none inline-block h-5 w-5 ${on ? 'translate-x-5 bg-on-secondary' : 'translate-x-0 bg-outline'} rounded-full shadow-sm transition-transform duration-200"></span>
+                </button>
+              </div>
+            </div>
+
+            ${fsmBlock}
+
+            <div class="flex items-center justify-between gap-2 bg-surface-container-lowest rounded-lg px-3 py-2">
+              <div class="flex items-center gap-1.5">
+                <span class="text-[12px] text-on-surface-variant">${escapeHtml(f.param_label)}</span>
+                <input onchange="quickUpdateParam('${escapeHtml(f.id)}', this.value)" type="number" value="${f.param_value}"
+                  class="w-14 h-7 px-1.5 rounded bg-surface-container font-mono-code text-[12px] text-on-surface text-center focus:outline-none focus:ring-1 focus:ring-primary-container" />
+                <span class="text-[12px] text-on-surface-variant">${escapeHtml(f.param_unit)}</span>
+              </div>
+              <span class="font-mono-code text-[11px] ${on ? 'text-secondary' : 'text-on-surface-variant'} truncate">
+                ${!isA && !isB && !isCheckin && f.run_count > 0 ? `Đã chạy: ${f.run_count} lần` : escapeHtml(f.last_run)}
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono-code text-[11px] text-outline truncate">${escapeHtml(metaFooter)}</span>
+              <button onclick="openConfigModal('${escapeHtml(f.id)}')" type="button"
+                class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface text-[12px] font-medium hover:bg-surface-bright flex items-center gap-1.5 transition-colors shrink-0">
+                <span class="material-symbols-outlined text-[16px]">tune</span>
+                <span>Cấu hình</span>
+              </button>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      // Render Templates Dropdown & Group Filter (Điểm danh / Thu hoạch)
+      const allTplList = state.templates || [];
+      const tplList = currentTplGroup === 'all'
+        ? allTplList
+        : allTplList.filter(t => (t.group || 'harvest') === currentTplGroup);
+      const sig = currentTplGroup + '||' + allTplList.map(t => `${t.key}:${t.exists ? 1 : 0}`).join('|');
+
+      document.querySelector('[data-tpl-group="all"]').textContent = `Tất cả (${state.templates_ready}/${state.templates_total})`;
+      document.querySelector('[data-tpl-group="checkin"]').textContent = `Điểm danh (${state.templates_checkin_ready || 0}/${state.templates_checkin_total || 15})`;
+      document.querySelector('[data-tpl-group="harvest"]').textContent = `Thu hoạch A (${state.templates_harvest_ready || 0}/${state.templates_harvest_total || 16})`;
+      const miningPill = document.querySelector('[data-tpl-group="mining"]');
+      if (miningPill) miningPill.textContent = `Đập đá B (${state.templates_mining_ready || 0}/${state.templates_mining_total || 4})`;
+
+      const groupReady = tplList.filter(t => t.exists).length;
+      const groupTotal = tplList.length;
+      document.getElementById('tpl-progress-text').textContent = `${groupReady}/${groupTotal}`;
+      const pct = groupTotal ? Math.round((groupReady / groupTotal) * 100) : 0;
+      document.getElementById('tpl-progress-bar').style.width = `${pct}%`;
+
+      if (sig !== templateOptionsKeySig) {
+        templateOptionsKeySig = sig;
+        const sel = document.getElementById('select-template-key');
+        const prevVal = sel.value;
+        sel.innerHTML = tplList.map(t =>
+          `<option value="${escapeHtml(t.key)}">${t.exists ? '✓' : '○'} [${escapeHtml(t.stage)}] ${escapeHtml(t.key)} — ${escapeHtml(t.label)}</option>`
+        ).join('');
+        if (prevVal && tplList.some(t => t.key === prevVal)) sel.value = prevVal;
+
+        const listEl = document.getElementById('template-list');
+        listEl.innerHTML = tplList.map(t => `
+          <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-surface-container-lowest border border-outline-variant/30 hover:border-outline-variant/70">
+            <button onclick="selectTemplateForCrop('${escapeHtml(t.key)}')" type="button" class="flex items-center gap-2 min-w-0 flex-1 text-left">
+              <span class="w-2 h-2 rounded-full shrink-0 ${t.exists ? 'bg-secondary' : 'bg-outline/50'}"></span>
+              <div class="min-w-0">
+                <div class="font-mono-code text-[11px] ${t.exists ? 'text-on-surface' : 'text-on-surface-variant'} truncate">${escapeHtml(t.key)}.png</div>
+                <div class="text-[10px] text-outline truncate">${escapeHtml(t.stage)} • ${escapeHtml(t.label)}</div>
+              </div>
+            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${t.exists
+                ? `<img src="/api/template-preview?key=${encodeURIComponent(t.key)}&t=${Date.now()}" class="h-6 max-w-12 rounded border border-outline-variant/60 object-contain bg-black" alt="${escapeHtml(t.key)}" />
+                   <span class="font-mono-code text-[10px] text-secondary">${t.size ? `${t.size[0]}×${t.size[1]}` : 'OK'}</span>
+                   <button onclick="deleteTemplate('${escapeHtml(t.key)}')" title="Xóa mẫu" type="button" class="text-outline hover:text-error"><span class="material-symbols-outlined text-[15px]">delete</span></button>`
+                : `<button onclick="selectTemplateForCrop('${escapeHtml(t.key)}')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high text-[10px] font-semibold text-tertiary hover:bg-primary-container hover:text-on-primary-container">Cắt</button>`
+              }
+            </div>
+          </div>
+        `).join('');
+      }
+
+      // Render CSV Accounts Table / Failed Accounts Table (Ẩn mật khẩu tuyệt đối)
+      const csvSub = document.getElementById('csv-subtitle');
+      const btnResetTabCsv = document.getElementById('btn-reset-tab-csv');
+      const cpBar = document.getElementById('checkpoint-bar');
+      const failedFile = state.failed_csv_file || 'failed_accounts.csv';
+      const failedExportUrl = state.target_serial
+        ? `/api/failed-accounts/export?serial=${encodeURIComponent(state.target_serial)}`
+        : '/api/failed-accounts/export';
+      const btnExpFailed = document.getElementById('btn-export-failed');
+      const btnQuickExpFailed = document.getElementById('btn-quick-export-failed');
+      const quickExpLbl = document.getElementById('quick-export-failed-label');
+      if (btnExpFailed) btnExpFailed.href = failedExportUrl;
+      if (btnQuickExpFailed) btnQuickExpFailed.href = failedExportUrl;
+      if (quickExpLbl) quickExpLbl.textContent = `Xuất ${failedFile}`;
+
+      // Cập nhật Daily Checkpoint Bar
+      const cp = state.checkpoint || { date: '', done_count: 0, total_count: 0, next_index: 0, next_username: '', last_done_username: '' };
+      const cpSummaryEl = document.getElementById('cp-summary-text');
+      const cpProgressEl = document.getElementById('cp-progress-bar');
+      if (cpSummaryEl) {
+        const nextTxt = cp.next_username
+          ? ` • Kế tiếp: <strong class="font-mono-code text-tertiary">#${cp.next_index} (${escapeHtml(cp.next_username)})</strong>`
+          : (cp.total_count > 0 ? ' • <strong class="text-secondary">Đã hoàn tất toàn bộ hôm nay ✓</strong>' : '');
+        const lastTxt = cp.last_done_username
+          ? ` • Gần nhất: <span class="font-mono-code text-on-surface-variant">${escapeHtml(cp.last_done_username)}</span>`
+          : '';
+        cpSummaryEl.innerHTML = `Ngày game (<span class="font-mono-code text-primary">${escapeHtml(cp.date || '')}</span> • reset 07:00): <strong class="font-mono-code text-secondary">${cp.done_count || 0}/${cp.total_count || 0}</strong> xong${lastTxt}${nextTxt}`;
+      }
+      if (cpProgressEl) {
+        const cpPct = cp.total_count ? Math.min(100, Math.round((cp.done_count / cp.total_count) * 100)) : 0;
+        cpProgressEl.style.width = `${cpPct}%`;
+      }
+      if (cpBar) {
+        cpBar.classList.toggle('hidden', currentCsvView !== 'main');
+      }
+
+      if (currentCsvView === 'main') {
+        const serLbl = state.target_serial ? `Tab <span class="font-mono-code text-primary">${escapeHtml(state.target_serial)}</span>` : 'Mặc định';
+        if (state.accounts_csv_is_custom) {
+          csvSub.innerHTML = `${serLbl} đang dùng <span class="text-amber-300 font-semibold">CSV riêng: ${escapeHtml(state.accounts_csv_label || state.accounts_csv_file || '')}</span> • File lỗi riêng: <span class="font-mono-code text-amber-200">data/${escapeHtml(failedFile)}</span> • Click ô <strong>Done</strong> để đánh dấu thủ công`;
+          if (btnResetTabCsv) btnResetTabCsv.classList.remove('hidden');
+        } else {
+          csvSub.innerHTML = `${serLbl} đang dùng CSV chung <span class="font-mono-code">data/accounts.csv</span> • Click ô <strong>Done</strong> để đánh dấu thủ công acc đã login lẻ`;
+          if (btnResetTabCsv) btnResetTabCsv.classList.add('hidden');
+        }
+      } else if (currentCsvView === 'blackbox') {
+        csvSub.innerHTML = `Hộp đen tự chụp 4 khung hình cuối mỗi khi 1 acc gặp lỗi — lưu trong <span class="font-mono-code text-amber-200">data/debug_snapshots/</span> (ẩn mật khẩu 100%). Click ảnh để phóng to!`;
+        if (btnResetTabCsv) btnResetTabCsv.classList.add('hidden');
+      } else {
+        csvSub.innerHTML = `File lỗi riêng của tab này: <span class="font-mono-code text-amber-200">data/${escapeHtml(failedFile)}</span> • Chạy lại thành công hoặc đánh dấu Done thủ công sẽ tự gỡ khỏi danh sách này`;
+        if (btnResetTabCsv) btnResetTabCsv.classList.add('hidden');
+      }
+
+      const tbody = document.getElementById('csv-table-body');
+      const thead = document.getElementById('csv-table-head');
+      if (currentCsvView === 'blackbox') {
+        const snaps = state.debug_snapshots || [];
+        thead.innerHTML = `
+          <tr>
+            <th class="py-2 px-3 w-36">Thời gian / Tab</th>
+            <th class="py-2 px-3 w-36">Tài khoản / State</th>
+            <th class="py-2 px-3">Lý do lỗi</th>
+            <th class="py-2 px-3 w-64">Ảnh khung hình cuối (click để xem)</th>
+          </tr>
+        `;
+        if (!snaps.length) {
+          tbody.innerHTML = `
+            <tr>
+              <td colspan="4" class="py-5 text-center text-[12px] text-secondary">
+                Chưa có sự cố nào được Hộp đen ghi nhận — hệ thống đang chạy sạch sẽ!
+              </td>
+            </tr>
+          `;
+        } else {
+          tbody.innerHTML = snaps.map(sn => {
+            const thumbs = (sn.frames || []).map(fr => {
+              const url = `/api/debug/snapshot-image?id=${encodeURIComponent(sn.id)}&file=${encodeURIComponent(fr.file)}`;
+              const cap = `${sn.username} • ${fr.state} • ${sn.timestamp}`;
+              return `<img src="${url}" onclick="openBlackboxLightbox('${url}', '${escapeHtml(cap).replace(/'/g, "\\'")}')" title="${escapeHtml(fr.state)}" class="h-11 w-20 object-cover rounded border border-outline-variant/60 hover:border-primary cursor-pointer bg-black shrink-0" loading="lazy" />`;
+            }).join('');
+            return `
+              <tr class="hover:bg-surface-container/60 align-top">
+                <td class="py-2 px-3 font-mono-code text-[10px] text-outline">
+                  <div class="text-on-surface-variant">${escapeHtml(sn.timestamp || '')}</div>
+                  <div class="text-primary">${escapeHtml(sn.serial || '')}</div>
+                </td>
+                <td class="py-2 px-3">
+                  <div class="font-mono-code text-[11px] font-semibold text-amber-200">${escapeHtml(sn.username || '')}</div>
+                  <div class="font-mono-code text-[10px] text-tertiary">${escapeHtml(sn.state || '')}</div>
+                </td>
+                <td class="py-2 px-3 text-[11px] text-on-surface-variant break-words max-w-[240px]">${escapeHtml(sn.reason || '—')}</td>
+                <td class="py-2 px-3">
+                  <div class="flex items-center gap-1.5 overflow-x-auto">${thumbs || '<span class="text-outline text-[10px]">Không có ảnh</span>'}</div>
+                </td>
+              </tr>
+            `;
+          }).join('');
+        }
+      } else if (currentCsvView === 'failed') {
+        const failed = state.failed_accounts || [];
+        thead.innerHTML = `
+          <tr>
+            <th class="py-2 px-3 w-10">#</th>
+            <th class="py-2 px-3">Username</th>
+            <th class="py-2 px-3 w-20">Mật khẩu</th>
+            <th class="py-2 px-3 w-36">Trạng thái</th>
+            <th class="py-2 px-3 w-24">Bước lỗi</th>
+            <th class="py-2 px-3">Lý do lỗi / Thời gian</th>
+          </tr>
+        `;
+        if (!failed.length) {
+          tbody.innerHTML = `
+            <tr>
+              <td colspan="6" class="py-5 text-center text-[12px] text-secondary">
+                Không có tài khoản nào bị lỗi trong <span class="font-mono-code">data/${escapeHtml(failedFile)}</span>!
+              </td>
+            </tr>
+          `;
+        } else {
+          tbody.innerHTML = failed.map(acc => `
+            <tr class="hover:bg-surface-container/60">
+              <td class="py-2 px-3 font-mono-code text-[11px] text-outline">${acc.index}</td>
+              <td class="py-2 px-3 font-mono-code font-medium text-amber-200">${escapeHtml(acc.username)}</td>
+              <td class="py-2 px-3 font-mono-code text-outline tracking-widest">••••••</td>
+              <td class="py-2 px-3">${statusBadgeHtml(acc.status === 'CAN_XU_LY_THU_CONG' ? 'Cần xử lý thủ công' : (acc.status === 'LOI' ? 'Lỗi' : acc.status))}</td>
+              <td class="py-2 px-3 font-mono-code text-[10px] text-tertiary">${escapeHtml(acc.last_state || '—')}</td>
+              <td class="py-2 px-3 text-[11px] text-on-surface-variant truncate max-w-[260px]" title="${escapeHtml((acc.note || '') + (acc.timestamp ? ' [' + acc.timestamp + ']' : ''))}">${escapeHtml(acc.note || '—')}</td>
+            </tr>
+          `).join('');
+        }
+      } else {
+        const accounts = state.accounts || [];
+        thead.innerHTML = `
+          <tr>
+            <th class="py-2 px-2 w-12 text-center" title="Click để đánh dấu Done thủ công hoặc bỏ Done">Done</th>
+            <th class="py-2 px-2 w-10">#</th>
+            <th class="py-2 px-3">Username</th>
+            <th class="py-2 px-3 w-20">Mật khẩu</th>
+            <th class="py-2 px-3 w-36">Trạng thái</th>
+            <th class="py-2 px-3 w-24 text-center">Thu / Trồng</th>
+            <th class="py-2 px-3">Ghi chú</th>
+          </tr>
+        `;
+        if (!accounts.length) {
+          tbody.innerHTML = `
+            <tr>
+              <td colspan="7" class="py-5 text-center text-[12px] text-outline">
+                Chưa có tài khoản trong <span class="font-mono-code">data/accounts.csv</span>. Bấm <strong>Import CSV cho tab này</strong> để nạp danh sách.
+              </td>
+            </tr>
+          `;
+        } else {
+          tbody.innerHTML = accounts.map(acc => {
+            const isDone = !!acc.done_today;
+            const isRestricted = !!acc.restricted || acc.status === 'Bị hạn chế';
+            const isRunning = acc.status === 'Đang chạy';
+            const encodedUser = encodeURIComponent(acc.username || '');
+            const actionCell = isRestricted
+              ? `<button type="button" onclick="unbanRestrictedAccount('${encodedUser}')"
+                   title="Đang khóa cứng do bị hạn chế (tự mở khi hết hạn). Click để mở khóa thủ công sớm."
+                   class="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-[10px] font-semibold border border-rose-400/40 cursor-pointer">Mở</button>`
+              : `<input type="checkbox" ${isDone ? 'checked' : ''} ${isRunning ? 'disabled' : ''}
+                   onchange="toggleAccountDone('${encodedUser}', this.checked)"
+                   title="${isDone ? 'Đã Done hôm nay — click để bỏ Done và cho chạy lại' : 'Click để đánh dấu Done thủ công (bỏ qua khi chạy)'}"
+                   class="w-4 h-4 rounded accent-secondary cursor-pointer disabled:opacity-40" />`;
+            const rowBg = isRestricted ? 'bg-rose-500/[0.08]' : (isDone ? 'bg-secondary/[0.04]' : '');
+            const userColor = isRestricted ? 'text-rose-300' : (isDone ? 'text-secondary/90' : 'text-on-surface');
+            return `
+            <tr class="hover:bg-surface-container/60 ${rowBg}">
+              <td class="py-2 px-2 text-center">${actionCell}</td>
+              <td class="py-2 px-2 font-mono-code text-[11px] text-outline">${acc.index}</td>
+              <td class="py-2 px-3 font-mono-code font-medium ${userColor}">${escapeHtml(acc.username)}</td>
+              <td class="py-2 px-3 font-mono-code text-outline tracking-widest">••••••</td>
+              <td class="py-2 px-3">${statusBadgeHtml(acc.status)}</td>
+              <td class="py-2 px-3 font-mono-code text-[11px] text-center text-secondary">${acc.harvested || 0} / ${acc.planted || 0}</td>
+              <td class="py-2 px-3 text-[11px] ${isRestricted ? 'text-rose-200/90' : 'text-on-surface-variant'} truncate max-w-[240px]" title="${escapeHtml(acc.note || '')}">${escapeHtml(acc.note || '—')}</td>
+            </tr>
+          `;
+          }).join('');
+        }
+      }
+
+      // Render Logs
+      const logBox = document.getElementById('adb-log-stream');
+      const levelColor = { ok: 'text-secondary', info: 'text-primary', warn: 'text-amber-400', error: 'text-error' };
+      logBox.innerHTML = (state.logs || []).map(l => `
+        <div class="flex items-start gap-2 ${levelColor[l.level] || 'text-on-surface-variant'}">
+          <span class="text-outline shrink-0">[${escapeHtml(l.ts)}]</span>
+          <span class="text-tertiary shrink-0">[${escapeHtml(l.serial)}]</span>
+          <span class="break-all">${escapeHtml(l.message)}</span>
+        </div>
+      `).join('');
+      if (document.getElementById('chk-auto-scroll').checked) {
+        logBox.scrollTop = 0; // Log mới nhất ở trên cùng
+      }
+    }
+
+    async function unbanRestrictedAccount(encodedUsername) {
+      const username = decodeURIComponent(encodedUsername || '');
+      if (!username) return;
+      if (!confirm(`Mở khóa tài khoản bị hạn chế '${username}' để bot chạy lại?`)) return;
+      const res = await api('/api/restricted/unban', 'POST', { username });
+      if (!res.ok && res.error) {
+        showToast(res.error, 'error');
+      } else {
+        showToast(`Đã mở khóa tài khoản '${username}'`, 'ok');
+      }
+      if (res.state) renderState(res.state);
+      // Cập nhật Mini-map AI Robot Hút Bụi nếu modal đang mở
+      const rmapModal = document.getElementById('robot-map-modal');
+      if (rmapModal && !rmapModal.classList.contains('hidden')) {
+        renderRobotMapModal();
+      }
+    }
+
+    async function refreshState() {
+      try {
+        const state = await api('/api/state');
+        renderState(state);
+      } catch (e) {}
+    }
+
+    async function scanTabs() {
+      const state = await api('/api/scan', 'POST', {});
+      renderState(state);
+      if (state.target_serial) capturePreview();
+    }
+
+    async function selectTarget(serial) {
+      const res = await api('/api/target', 'POST', { serial });
+      if (res.state) renderState(res.state);
+      capturePreview();
+    }
+
+    async function toggleFeature(id) {
+      const res = await api('/api/feature/toggle', 'POST', { id });
+      if (!res.ok && res.error) showToast(res.error, 'error');
+      if (res.state) renderState(res.state);
+    }
+
+    async function pauseFeature(id) {
+      const res = await api('/api/feature/pause', 'POST', { id });
+      if (!res.ok && res.error) {
+        showToast(res.error, 'error');
+      } else if (res.feature) {
+        showToast(
+          res.feature.paused
+            ? 'Đã TẠM DỪNG — bạn có thể thao tác tay trên LDPlayer, xong bấm Tiếp tục!'
+            : 'Đã TIẾP TỤC chạy từ đúng tài khoản & bước hiện tại!',
+          res.feature.paused ? 'info' : 'ok'
+        );
+      }
+      if (res.state) renderState(res.state);
+    }
+
+    async function quickUpdateParam(id, value) {
+      const num = parseInt(value, 10);
+      if (!Number.isFinite(num) || num < 1) return;
+      const res = await api('/api/feature/config', 'POST', { id, param_value: num });
+      if (res.state) renderState(res.state);
+    }
+
+    function setCsvView(view) {
+      currentCsvView = (view === 'failed' || view === 'blackbox') ? view : 'main';
+      const btnMain = document.getElementById('tab-csv-main');
+      const btnFailed = document.getElementById('tab-csv-failed');
+      const btnBlackbox = document.getElementById('tab-csv-blackbox');
+      const sub = document.getElementById('csv-subtitle');
+      const btnExp = document.getElementById('btn-export-failed');
+      const btnClr = document.getElementById('btn-clear-failed');
+      const btnClrBb = document.getElementById('btn-clear-blackbox');
+      const idleCls = 'h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors';
+      btnMain.className = idleCls;
+      btnFailed.className = idleCls;
+      if (btnBlackbox) btnBlackbox.className = idleCls;
+      btnExp.classList.add('hidden');
+      btnClr.classList.add('hidden');
+      if (btnClrBb) btnClrBb.classList.add('hidden');
+
+      if (currentCsvView === 'failed') {
+        btnFailed.className = 'h-7 px-3 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[11px] font-semibold transition-colors';
+        sub.innerHTML = 'Tự động lưu acc lỗi vào <span class="font-mono-code">data/failed_accounts.csv</span> • Chạy lại thành công sẽ tự xóa khỏi danh sách này';
+        btnExp.classList.remove('hidden');
+        btnClr.classList.remove('hidden');
+      } else if (currentCsvView === 'blackbox') {
+        if (btnBlackbox) btnBlackbox.className = 'h-7 px-3 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[11px] font-semibold transition-colors';
+        if (btnClrBb) btnClrBb.classList.remove('hidden');
+      } else {
+        btnMain.className = 'h-7 px-3 rounded-full bg-primary-container text-on-primary-container text-[11px] font-semibold transition-colors';
+        sub.innerHTML = 'Đọc từ <span class="font-mono-code">data/accounts.csv</span> • Mật khẩu được ẩn hoàn toàn';
+      }
+      if (appState) renderState(appState);
+    }
+
+    function openBlackboxLightbox(url, caption) {
+      const box = document.getElementById('blackbox-lightbox');
+      const img = document.getElementById('blackbox-lightbox-img');
+      const title = document.getElementById('blackbox-lightbox-title');
+      if (img) img.src = url;
+      if (title) title.textContent = caption || 'Ảnh hộp đen chẩn đoán';
+      if (box) box.classList.remove('hidden');
+    }
+
+    function closeBlackboxLightbox() {
+      const box = document.getElementById('blackbox-lightbox');
+      if (box) box.classList.add('hidden');
+    }
+
+    async function clearBlackboxSnapshots() {
+      if (!confirm('Xóa toàn bộ ảnh Hộp đen chẩn đoán lỗi?')) return;
+      const res = await api('/api/debug/snapshots/clear', 'POST', {});
+      if (res.state) renderState(res.state);
+      showToast(`Đã dọn sạch ${res.removed || 0} thư mục ảnh Hộp đen`, 'ok');
+    }
+
+    async function runFleetAction(action, serial = null) {
+      const res = await api('/api/fleet/action', 'POST', { action, serial });
+      if (!res.ok && res.error) {
+        showToast(res.error, 'error');
+      } else if (action === 'start_a_all') {
+        showToast(`Đã bật Chức năng A trên ${res.started || 0} tab online!`, 'ok');
+      } else if (action === 'start_b_all') {
+        showToast(`Đã bật Đập đá B trên ${res.started || 0} tab online!`, 'ok');
+      } else if (action === 'pause_all') {
+        showToast(`Đã TẠM DỪNG ${res.affected || 0} luồng đang chạy toàn đội!`, 'info');
+      } else if (action === 'resume_all') {
+        showToast(`Đã TIẾP TỤC ${res.affected || 0} luồng toàn đội!`, 'ok');
+      } else if (action === 'sort_windows') {
+        showToast('Đã sắp xếp gọn cửa sổ LDPlayer!', 'ok');
+      } else if (action === 'restart_tab') {
+        showToast(`Đang khởi động lại tab ${res.serial || ''} trong nền...`, 'info');
+      }
+      if (res.state) renderState(res.state);
+    }
+
+    async function toggleFleetPauseResume() {
+      const sm = (appState && appState.system_metrics) || {};
+      const allPaused = (sm.running_tabs || 0) > 0 && (sm.paused_tabs || 0) >= (sm.running_tabs || 0);
+      await runFleetAction(allPaused ? 'resume_all' : 'pause_all');
+    }
+
+    async function confirmRestartTargetTab() {
+      const target = appState && appState.target_serial;
+      if (!target) {
+        showToast('Chưa có tab LDPlayer đang target để reboot!', 'error');
+        return;
+      }
+      if (!confirm(`Tắt hẳn và khởi động lại tab LDPlayer '${target}' để xả RAM / gỡ treo?`)) return;
+      await runFleetAction('restart_tab', target);
+    }
+
+    async function toggleComboCheckin(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'A', run_checkin_before_harvest: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật Combo CSV: Bật Chức năng A sẽ chạy Điểm danh → Thu hoạch → Đăng xuất cho từng acc!'
+        : 'Đã tắt Combo CSV: Chức năng A chỉ chạy Thu hoạch độc lập.', 'ok');
+    }
+
+    async function toggleSnowfieldEvent(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'CHECKIN', enable_snowfield_event: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật sự kiện bổ sung: Bảng điểm danh Đồng tuyết!'
+        : 'Đã tắt sự kiện bổ sung: Điểm danh Đồng tuyết.', 'ok');
+    }
+
+    async function toggleChristmasEvent(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'CHECKIN', enable_christmas_event: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật sự kiện bổ sung: Điểm danh Quà Giáng Sinh hàng ngày!'
+        : 'Đã tắt sự kiện bổ sung: Quà Giáng Sinh.', 'ok');
+    }
+
+    async function quickSetMiningZone(zone) {
+      const res = await api('/api/feature/config', 'POST', { id: 'B', start_zone: zone });
+      if (res.state) renderState(res.state);
+      showToast(`Đã chọn khu vực Đập đá bắt đầu: ${zone === 'ZOMBIE_VIRUS' ? 'Zombie Virus' : 'Obby Race'}`, 'ok');
+    }
+
+    async function quickSetMiningNavMode(mode) {
+      const res = await api('/api/feature/config', 'POST', { id: 'B', nav_mode: mode });
+      if (res.state) renderState(res.state);
+      showToast(
+        mode === 'robot'
+          ? 'Đã bật chế độ AI Robot Hút Bụi (Lưới A* + tự học vật cản & mỏ đá)!'
+          : 'Đã chuyển sang chế độ Lộ trình cố định (Khu 1 → Mẹo trái 8s Khu 5 → Khu 6 → Khu 4)!',
+        'ok'
+      );
+    }
+
+    function openRobotMapModal() {
+      const modal = document.getElementById('robot-map-modal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        renderRobotMapModal();
+      }
+    }
+
+    function closeRobotMapModal() {
+      const modal = document.getElementById('robot-map-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function setRobotMapZone(zone) {
+      robotMapZone = zone === 'ZOMBIE_VIRUS' ? 'ZOMBIE_VIRUS' : 'OBBY_RACE';
+      renderRobotMapModal();
+    }
+
+    function renderRobotMapModal() {
+      const rmap = appState && appState.robot_map;
+      const wrap = document.getElementById('robot-map-grid-wrap');
+      const statsEl = document.getElementById('robot-map-stats');
+      const btnObby = document.getElementById('btn-rmap-obby');
+      const btnZombie = document.getElementById('btn-rmap-zombie');
+      if (btnObby && btnZombie) {
+        const activeCls = 'h-7 px-3 rounded-full text-[11px] font-semibold bg-primary-container text-on-primary-container';
+        const idleCls = 'h-7 px-3 rounded-full text-[11px] font-semibold bg-surface-container-high text-on-surface-variant';
+        btnObby.className = robotMapZone === 'OBBY_RACE' ? activeCls : idleCls;
+        btnZombie.className = robotMapZone === 'ZOMBIE_VIRUS' ? activeCls : idleCls;
+      }
+      if (!rmap || !rmap.zones || !rmap.zones[robotMapZone] || !wrap) {
+        if (wrap) wrap.innerHTML = '<div class="text-[12px] text-outline py-6 text-center">Chưa có dữ liệu bản đồ Robot.</div>';
+        return;
+      }
+      const z = rmap.zones[robotMapZone];
+      const cellSize = Number(rmap.cell_size || 20);
+      const half = cellSize / 2.0;
+      const yellowZones = z.yellow_zones || [];
+      const redZones = z.red_zones || [];
+      const rotOrder = z.rotation_order || [];
+      const doneCount = yellowZones.filter(yz => yz.status === 'done').length;
+
+      if (statsEl) {
+        statsEl.textContent = `Phủ ${z.coverage_pct}% (${doneCount}/${yellowZones.length} khu vàng) • Học ${rmap.total_rocks_learned} đá • ${rmap.total_learned_walls} tường kẹt`;
+      }
+
+      const bounds = z.bounds || {
+        x1: z.gx_min * cellSize - half,
+        y1: z.gy_min * cellSize - half,
+        x2: z.gx_max * cellSize + half,
+        y2: z.gy_max * cellSize + half,
+      };
+      const pad = 14;
+      const vx = bounds.x1 - pad;
+      const vy = bounds.y1 - pad;
+      const vw = (bounds.x2 - bounds.x1) + pad * 2;
+      const vh = (bounds.y2 - bounds.y1) + pad * 2;
+      const isTall = vh > vw * 1.4;
+      const svgMaxH = isTall ? '560px' : '360px';
+
+      const poses = Object.values(rmap.live_poses || {}).filter(p => p.zone === robotMapZone);
+
+      // 1. Clickable 20px A* cells layer
+      const cellsSvg = (z.cells || []).map(c => {
+        const cx = c.wx - half;
+        const cy = c.wy - half;
+        let fill = 'rgba(30, 41, 59, 0.28)';
+        let stroke = 'rgba(148, 163, 184, 0.14)';
+        if (c.user_wall === true) {
+          fill = 'rgba(225, 29, 72, 0.68)';
+          stroke = 'rgba(251, 113, 133, 0.9)';
+        } else if (c.learned_wall) {
+          fill = 'rgba(234, 88, 12, 0.62)';
+          stroke = 'rgba(251, 146, 60, 0.9)';
+        } else if (c.blocked && c.margin_wall) {
+          fill = 'rgba(120, 53, 15, 0.42)';
+          stroke = 'rgba(251, 191, 36, 0.45)';
+        } else if (c.blocked) {
+          fill = 'rgba(15, 23, 42, 0.10)';
+          stroke = 'rgba(148, 163, 184, 0.06)';
+        } else if (c.rock_heat >= 1.0 && c.fresh) {
+          fill = 'rgba(245, 158, 11, 0.50)';
+          stroke = 'rgba(52, 211, 153, 0.75)';
+        } else if (c.rock_heat >= 1.0) {
+          fill = 'rgba(245, 158, 11, 0.38)';
+          stroke = 'rgba(251, 191, 36, 0.55)';
+        } else if (c.fresh) {
+          fill = 'rgba(16, 185, 129, 0.42)';
+          stroke = 'rgba(52, 211, 153, 0.55)';
+        }
+        const roleTag = c.margin_wall && c.blocked ? ' • Vùng đệm Margin rìa (chống kẹt/lố map)' : '';
+        const tip = `Ô (${c.gx},${c.gy}) GPS=(${c.wx},${c.wy}) • Khu vàng=${c.subzone_id || '-'}${roleTag} • Đá=${c.rocks_mined} • Kẹt=${c.obstacle_score} • Đá giả=${c.fake_skips} • Click khóa/mở tường`;
+        const rockTxt = (!c.blocked && c.rocks_mined > 0)
+          ? `<text x="${c.wx}" y="${c.wy + 2.5}" text-anchor="middle" font-size="6.5" font-weight="700" fill="#fef3c7" pointer-events="none">${c.rocks_mined}</text>`
+          : (c.user_wall === true
+            ? `<text x="${c.wx}" y="${c.wy + 2.5}" text-anchor="middle" font-size="7" font-weight="700" fill="#ffe4e6" pointer-events="none">✕</text>`
+            : (c.blocked && c.margin_wall
+              ? `<text x="${c.wx}" y="${c.wy + 2.2}" text-anchor="middle" font-size="6" font-weight="700" fill="rgba(253,224,71,0.55)" pointer-events="none">·</text>`
+              : ''));
+        return `<g onclick="toggleRobotMapWall('${robotMapZone}', ${c.gx}, ${c.gy})" style="cursor:pointer;">
+          <rect x="${cx}" y="${cy}" width="${cellSize}" height="${cellSize}" fill="${fill}" stroke="${stroke}" stroke-width="0.7">
+            <title>${escapeHtml(tip)}</title>
+          </rect>
+          ${rockTxt}
+        </g>`;
+      }).join('');
+
+      // 2. Yellow Allowed Mining Zones layer (exact proportions like user reference map)
+      const yellowSvg = yellowZones.map(yz => {
+        const rw = yz.x2 - yz.x1;
+        const rh = yz.y2 - yz.y1;
+        const isActive = yz.status === 'active';
+        const isDone = yz.status === 'done';
+        const fill = isDone
+          ? 'rgba(16, 185, 129, 0.14)'
+          : (isActive ? 'rgba(250, 204, 21, 0.16)' : 'rgba(250, 204, 21, 0.08)');
+        const stroke = isDone ? '#34d399' : (isActive ? '#fde047' : '#facc15');
+        const sw = isActive ? 3.0 : 2.2;
+        // Place label in open visual spot (for Obby Y3, place on left corridor away from Red 1/Red 2)
+        let lx = yz.x1 + rw * 0.5;
+        let ly = yz.y1 + Math.min(26, rh * 0.35);
+        if (robotMapZone === 'OBBY_RACE' && yz.id === 3) {
+          lx = yz.x1 + 14;
+          ly = yz.y1 + rh * 0.48;
+        }
+        return `<g pointer-events="none">
+          <rect x="${yz.x1}" y="${yz.y1}" width="${rw}" height="${rh}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" rx="2" />
+          <circle cx="${lx}" cy="${ly}" r="10.5" fill="rgba(15,23,42,0.82)" stroke="${stroke}" stroke-width="1.5" />
+          <text x="${lx}" y="${ly + 3.8}" text-anchor="middle" font-size="11" font-weight="800" fill="${stroke}">${yz.id}</text>
+        </g>`;
+      }).join('');
+
+      // 3. Red Forbidden Zones layer (walls / no-rock blocks, drawn cleanly over yellow borders)
+      const redSvg = redZones.map(rz => {
+        const rw = rz.x2 - rz.x1;
+        const rh = rz.y2 - rz.y1;
+        const cx = rz.x1 + rw * 0.5;
+        const cy = rz.y1 + rh * 0.5;
+        const labelFont = rw < 48 ? 7.5 : 9.5;
+        return `<g pointer-events="none">
+          <rect x="${rz.x1}" y="${rz.y1}" width="${rw}" height="${rh}" fill="url(#rmap-red-hatch)" stroke="#ef4444" stroke-width="2.4" rx="2" />
+          <text x="${cx}" y="${cy - 1}" text-anchor="middle" font-size="12" font-weight="800" fill="#fca5a5">${rz.id}</text>
+          <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="${labelFont}" font-weight="700" fill="#fecaca">${escapeHtml(rz.name)}</text>
+        </g>`;
+      }).join('');
+
+      // 4. Planned A* Path + Target + Live Robot Pose layer
+      const liveSvg = poses.map(p => {
+        const pts = (p.path_world || (p.path || []).map(c => [c[0] * cellSize, c[1] * cellSize]))
+          .map(pt => `${pt[0]},${pt[1]}`).join(' ');
+        const pathLine = pts
+          ? `<polyline points="${pts}" fill="none" stroke="#22d3ee" stroke-width="2.2" stroke-dasharray="5,3" stroke-linecap="round" stroke-linejoin="round" pointer-events="none" />`
+          : '';
+        let targetMark = '';
+        if (p.target_world && p.target_world.length === 2) {
+          targetMark = `<g pointer-events="none">
+            <circle cx="${p.target_world[0]}" cy="${p.target_world[1]}" r="7" fill="rgba(232,121,249,0.22)" stroke="#e879f9" stroke-width="2" />
+            <circle cx="${p.target_world[0]}" cy="${p.target_world[1]}" r="2.2" fill="#f0abfc" />
+          </g>`;
+        }
+        const hdg = Number.isFinite(Number(p.heading_deg)) ? Number(p.heading_deg) : 0;
+        const rad = (hdg * Math.PI) / 180.0;
+        const ax = p.wx + Math.cos(rad) * 14;
+        const ay = p.wy + Math.sin(rad) * 14;
+        const robotMark = `<g pointer-events="none">
+          <circle cx="${p.wx}" cy="${p.wy}" r="9" fill="rgba(34,211,238,0.25)" stroke="#67e8f9" stroke-width="1.5" />
+          <line x1="${p.wx}" y1="${p.wy}" x2="${ax.toFixed(1)}" y2="${ay.toFixed(1)}" stroke="#fde047" stroke-width="2.6" stroke-linecap="round" />
+          <circle cx="${p.wx}" cy="${p.wy}" r="4.5" fill="#22d3ee" stroke="#083344" stroke-width="1.2" />
+        </g>`;
+        return pathLine + targetMark + robotMark;
+      }).join('');
+
+      const svgHtml = `
+        <svg viewBox="${vx} ${vy} ${vw} ${vh}" style="max-height:${svgMaxH}; width:100%; height:auto;" class="rounded-lg bg-[#0b1220] border border-outline-variant/60 select-none">
+          <defs>
+            <pattern id="rmap-red-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="8" height="8" fill="rgba(153, 27, 27, 0.45)" />
+              <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(248, 113, 113, 0.35)" stroke-width="2.5" />
+            </pattern>
+          </defs>
+          ${cellsSvg}
+          ${yellowSvg}
+          ${redSvg}
+          ${liveSvg}
+        </svg>
+      `;
+
+      // Right sidebar: Zone Round-Robin progress & Red zones coordinate legend
+      const rotStr = rotOrder.length ? rotOrder.map(id => `Khu ${id}`).join(' → ') : '—';
+      const yellowCards = yellowZones.map(yz => {
+        const badgeCls = yz.status === 'done'
+          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+          : (yz.status === 'active'
+            ? 'bg-yellow-400/20 text-yellow-200 border-yellow-400/50'
+            : 'bg-slate-800 text-slate-300 border-slate-700');
+        const statusTxt = yz.status === 'done' ? 'Đã xong ✓' : (yz.status === 'active' ? 'Đang quét' : 'Chờ quét');
+        const barColor = yz.status === 'done' ? 'bg-emerald-400' : 'bg-yellow-400';
+        return `
+          <div class="p-2 rounded-lg bg-surface-container border border-outline-variant/60 flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-semibold text-yellow-300">${yz.id}. ${escapeHtml(yz.name)}</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded border font-semibold ${badgeCls}">${statusTxt}</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div class="${barColor} h-full transition-all" style="width:${Math.min(100, yz.coverage_pct || 0)}%"></div>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono-code text-on-surface-variant">
+              <span>Phủ ${yz.coverage_pct}% (${yz.fresh}/${yz.walkable} ô)</span>
+              <span>wx[${yz.x1}..${yz.x2}] wy[${yz.y1}..${yz.y2}]</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const redCards = redZones.map(rz => `
+        <div class="px-2 py-1 rounded-md bg-rose-950/50 border border-rose-500/40 flex items-center justify-between gap-2 text-[10px]">
+          <span class="font-semibold text-rose-200">${rz.id}. ${escapeHtml(rz.name)}</span>
+          <span class="font-mono-code text-rose-300/80">wx[${rz.x1}..${rz.x2}] wy[${rz.y1}..${rz.y2}]</span>
+        </div>
+      `).join('');
+
+      const liveNote = poses.length
+        ? poses.map(p => `<div class="text-[10px] font-mono-code text-cyan-300">● ${escapeHtml(p.serial)}: GPS (${p.wx}, ${p.wy}) • góc ${p.heading_deg ?? '?'}° • ${escapeHtml(p.updated_at || '')}</div>`).join('')
+        : '<div class="text-[10px] text-outline">Chưa có tab nào đang chạy ở map này.</div>';
+
+      wrap.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+          <div class="md:col-span-6 flex flex-col items-center justify-center">
+            ${svgHtml}
+            <div class="w-full mt-2 px-1 flex flex-col gap-0.5">${liveNote}</div>
+          </div>
+          <div class="md:col-span-6 flex flex-col gap-3">
+            <div class="p-2.5 rounded-lg bg-surface-container-high/60 border border-outline-variant/60">
+              <div class="text-[10px] uppercase tracking-wider text-on-surface-variant font-semibold">Lộ trình xoay chiều lượt hiện tại</div>
+              <div class="text-[12px] font-semibold text-cyan-300 mt-0.5">${escapeHtml(rotStr)} → Đổi map</div>
+              <div class="text-[10px] text-on-surface-variant mt-0.5">Quét xong ≥80% khu hoặc quét trống 2 lượt liên tiếp sẽ chốt DONE và xoay đều sang khu kế tiếp.</div>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <div class="text-[11px] font-semibold text-yellow-300">Khu Vàng khai thác (${yellowZones.length})</div>
+              ${yellowCards}
+            </div>
+            <div class="flex flex-col gap-1">
+              <div class="text-[11px] font-semibold text-rose-300">Khu Đỏ cấm / Tường (${redZones.length})</div>
+              ${redCards}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function toggleRobotMapWall(zone, gx, gy) {
+      const res = await api('/api/mining/robot-map/toggle-wall', 'POST', { zone, gx, gy });
+      if (res.state) renderState(res.state);
+      if (res.ok) {
+        showToast(res.blocked ? `Đã khóa tường đỏ ô (${gx}, ${gy})` : `Đã mở khóa ô (${gx}, ${gy})`, 'info');
+      }
+    }
+
+    async function resetRobotMap() {
+      if (!confirm(`Reset toàn bộ bộ nhớ tự học (tường kẹt + heatmap đá) của khu ${robotMapZone}?`)) return;
+      const res = await api('/api/mining/robot-map/reset', 'POST', { zone: robotMapZone });
+      if (res.state) renderState(res.state);
+      showToast(`Đã reset bộ nhớ học AI Robot Hút Bụi (${robotMapZone})!`, 'ok');
+    }
+
+    async function toggleLittleMouseEvent(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'CHECKIN', enable_little_mouse_event: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật sự kiện bổ sung: Chuột nhỏ xin chào (7 ngày)!'
+        : 'Đã tắt sự kiện bổ sung: Chuột nhỏ xin chào.', 'ok');
+    }
+
+    async function toggleFastGrowthEvent(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'CHECKIN', enable_fast_growth_event: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật sự kiện bổ sung: Điểm danh Lớn nhanh như thổi (acc không có sẽ tự bỏ qua)!'
+        : 'Đã tắt sự kiện bổ sung: Lớn nhanh như thổi.', 'ok');
+    }
+
+    async function toggleUseFailedAccounts(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'A', use_failed_accounts: !!checked });
+      if (res.state) renderState(res.state);
+      const fname = (res.state && res.state.failed_csv_file) || 'failed_accounts.csv';
+      showToast(checked
+        ? `Đã bật Chạy lại acc lỗi: Bật Chức năng A sẽ chỉ chạy các acc trong data/${fname}!`
+        : 'Đã chuyển về chạy danh sách CSV chính của tab.', 'ok');
+    }
+
+    async function toggleSkipDoneToday(checked) {
+      const res = await api('/api/feature/config', 'POST', { id: 'A', skip_done_today: !!checked });
+      if (res.state) renderState(res.state);
+      showToast(checked
+        ? 'Đã bật Auto-Resume: tự động bỏ qua các acc đã XONG hôm nay!'
+        : 'Đã tắt Auto-Resume: Chức năng A sẽ chạy lại cả các acc đã xong hôm nay.', 'ok');
+    }
+
+    async function toggleAccountDone(encodedUsername, checked) {
+      const username = decodeURIComponent(encodedUsername || '');
+      const targetSerial = (appState && appState.target_serial) || null;
+      const res = await api('/api/checkpoint/toggle', 'POST', {
+        serial: targetSerial,
+        username,
+        done: !!checked,
+      });
+      if (res.state) renderState(res.state);
+      if (res.ok) {
+        showToast(
+          checked
+            ? `Đã đánh dấu DONE thủ công cho '${username}' (sẽ tự bỏ qua khi chạy hôm nay).`
+            : `Đã bỏ DONE cho '${username}' (sẽ chạy lại ở lượt tới).`,
+          checked ? 'ok' : 'info'
+        );
+      } else {
+        showToast(res.error || 'Không thể cập nhật trạng thái Done', 'error');
+      }
+    }
+
+    async function markCheckpointRange(done) {
+      const fromVal = parseInt(document.getElementById('cp-range-from').value, 10);
+      const toVal = parseInt(document.getElementById('cp-range-to').value, 10);
+      if (!Number.isFinite(fromVal) || !Number.isFinite(toVal) || fromVal < 1 || toVal < fromVal) {
+        showToast('Nhập khoảng dòng hợp lệ (VD: Từ 1 → Đến 25).', 'error');
+        return;
+      }
+      const targetSerial = (appState && appState.target_serial) || null;
+      const res = await api('/api/checkpoint/mark-range', 'POST', {
+        serial: targetSerial,
+        start_row: fromVal,
+        end_row: toVal,
+        done: !!done,
+      });
+      if (res.state) renderState(res.state);
+      if (res.ok) {
+        showToast(
+          done
+            ? `Đã đánh dấu DONE thủ công ${res.count} acc (#${res.start_row} → #${res.end_row})!`
+            : `Đã bỏ DONE ${res.count} acc (#${res.start_row} → #${res.end_row})!`,
+          done ? 'ok' : 'info'
+        );
+      } else {
+        showToast(res.error || 'Không thể cập nhật khoảng dòng', 'error');
+      }
+    }
+
+    async function resetTabProgress() {
+      const targetSerial = (appState && appState.target_serial) || null;
+      const lbl = (appState && appState.accounts_csv_label) || 'tab này';
+      if (!confirm(`Reset toàn bộ tiến độ DONE hôm nay của ${lbl} để chạy lại từ tài khoản #1?`)) return;
+      const res = await api('/api/checkpoint/reset', 'POST', { serial: targetSerial });
+      if (res.state) renderState(res.state);
+      if (res.ok) {
+        showToast(`Đã reset tiến độ hôm nay cho ${lbl}!`, 'info');
+      } else {
+        showToast(res.error || 'Không thể reset tiến độ', 'error');
+      }
+    }
+
+    async function clearFailedList() {
+      const targetSerial = (appState && appState.target_serial) || null;
+      const res = await api('/api/failed-accounts/clear', 'POST', { serial: targetSerial });
+      if (res.state) renderState(res.state);
+      showToast(`Đã xóa sạch danh sách lỗi của tab (data/${(res && res.file) || 'failed_accounts.csv'}).`, 'info');
+    }
+
+    async function deleteTemplate(key) {
+      const res = await api('/api/templates/delete', 'POST', { key });
+      if (res.state) {
+        templateOptionsKeySig = '';
+        renderState(res.state);
+        showToast(`Đã xóa mẫu ${key}.png`, 'info');
+      }
+    }
+
+    async function capturePreview() {
+      if (!appState || !appState.target_serial) return;
+      const img = document.getElementById('preview-img');
+      const empty = document.getElementById('preview-empty');
+      img.onload = () => {
+        img.classList.remove('hidden');
+        empty.classList.add('hidden');
+      };
+      img.src = `/api/screenshot?serial=${encodeURIComponent(appState.target_serial)}&t=${Date.now()}`;
+    }
+
+    // Mouse events trên khung ảnh Preview (hỗ trợ cả Pick Mode và Drag-to-Crop Mode)
+    const previewFrame = document.getElementById('preview-frame');
+    previewFrame.addEventListener('mousedown', (e) => {
+      if (previewMode !== 'crop' || e.button !== 0) return;
+      const pt = clientToAndroidCoords(e.clientX, e.clientY);
+      isDragging = true;
+      dragStartPx = pt;
+      pendingCrop = null;
+      document.getElementById('btn-save-crop').disabled = true;
+      const boxEl = document.getElementById('crop-box');
+      boxEl.classList.remove('hidden');
+      boxEl.style.left = `${pt.fx}px`;
+      boxEl.style.top = `${pt.fy}px`;
+      boxEl.style.width = '0px';
+      boxEl.style.height = '0px';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging || previewMode !== 'crop' || !dragStartPx) return;
+      const cur = clientToAndroidCoords(e.clientX, e.clientY);
+      const left = Math.min(dragStartPx.fx, cur.fx);
+      const top = Math.min(dragStartPx.fy, cur.fy);
+      const width = Math.abs(cur.fx - dragStartPx.fx);
+      const height = Math.abs(cur.fy - dragStartPx.fy);
+      const boxEl = document.getElementById('crop-box');
+      boxEl.style.left = `${left}px`;
+      boxEl.style.top = `${top}px`;
+      boxEl.style.width = `${width}px`;
+      boxEl.style.height = `${height}px`;
+
+      const x1 = Math.min(dragStartPx.ax, cur.ax);
+      const y1 = Math.min(dragStartPx.ay, cur.ay);
+      const x2 = Math.max(dragStartPx.ax, cur.ax);
+      const y2 = Math.max(dragStartPx.ay, cur.ay);
+      document.getElementById('crop-box-label').textContent = `(${x1},${y1}) → (${x2},${y2}) [${x2 - x1}×${y2 - y1}]`;
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (!isDragging || previewMode !== 'crop' || !dragStartPx) return;
+      isDragging = false;
+      const cur = clientToAndroidCoords(e.clientX, e.clientY);
+      const x1 = Math.min(dragStartPx.ax, cur.ax);
+      const y1 = Math.min(dragStartPx.ay, cur.ay);
+      const x2 = Math.max(dragStartPx.ax, cur.ax);
+      const y2 = Math.max(dragStartPx.ay, cur.ay);
+      if (x2 - x1 < 6 || y2 - y1 < 6) {
+        document.getElementById('crop-box').classList.add('hidden');
+        document.getElementById('crop-selection-info').textContent = 'Vùng chọn quá nhỏ (tối thiểu 6×6px). Hãy kéo rộng hơn.';
+        return;
+      }
+      pendingCrop = { x1, y1, x2, y2 };
+      document.getElementById('btn-save-crop').disabled = false;
+      document.getElementById('crop-selection-info').textContent =
+        `Đã chọn: (${x1}, ${y1}) → (${x2}, ${y2}) • Kích thước ${x2 - x1}×${y2 - y1}px — bấm 'Lưu mẫu' để lưu vào templates/.`;
+    });
+
+    previewFrame.addEventListener('click', async (e) => {
+      if (previewMode !== 'pick') return;
+      const pt = clientToAndroidCoords(e.clientX, e.clientY);
+      pickedX = pt.ax;
+      pickedY = pt.ay;
+
+      const marker = document.getElementById('crosshair-marker');
+      marker.classList.remove('hidden');
+      marker.style.left = `${(pt.fx / pt.fWidth) * 100}%`;
+      marker.style.top = `${(pt.fy / pt.fHeight) * 100}%`;
+      document.getElementById('crosshair-coords').textContent = `(X: ${pickedX}, Y: ${pickedY})`;
+      document.getElementById('picked-coords').textContent = `(${pickedX}, ${pickedY})`;
+
+      if (document.getElementById('chk-tap-on-click').checked) {
+        await api('/api/action', 'POST', { action: 'tap', x: pickedX, y: pickedY });
+        await refreshState();
+        setTimeout(capturePreview, 350);
+      }
+    });
+
+    document.getElementById('btn-save-crop').onclick = async () => {
+      if (!pendingCrop) return;
+      const key = document.getElementById('select-template-key').value;
+      const res = await api('/api/templates/crop', 'POST', {
+        key,
+        ...pendingCrop,
+        serial: appState && appState.target_serial,
+      });
+      if (res.ok) {
+        templateOptionsKeySig = '';
+        if (res.state) renderState(res.state);
+        showToast(`Đã lưu templates/${key}.png (${res.size[0]}×${res.size[1]}px)`, 'ok');
+        document.getElementById('crop-box').classList.add('hidden');
+        document.getElementById('btn-save-crop').disabled = true;
+        pendingCrop = null;
+      } else {
+        showToast(res.error || 'Lỗi lưu ảnh mẫu', 'error');
+      }
+    };
+
+    // Import CSV file (gắn file CSV RIÊNG cho tab đang chọn, hoặc file chung nếu chưa kết nối tab)
+    document.getElementById('btn-import-csv').onclick = () => {
+      document.getElementById('csv-file-input').click();
+    };
+    document.getElementById('csv-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const text = await file.text();
+      const targetSerial = (appState && appState.target_serial) || '';
+      const res = await api('/api/accounts/import', 'POST', {
+        csv_text: text,
+        serial: targetSerial || null,
+        filename: file.name || '',
+      });
+      if (res.ok) {
+        if (res.state) renderState(res.state);
+        showToast(
+          res.is_custom
+            ? `Đã gắn CSV riêng '${res.label}' (${res.count} acc) cho tab ${res.serial}!`
+            : `Đã Import đè ${res.count} tài khoản vào data/accounts.csv`,
+          'ok'
+        );
+      } else {
+        showToast(res.error || 'Import CSV thất bại', 'error');
+      }
+    });
+    async function resetTabCsv() {
+      const targetSerial = (appState && appState.target_serial) || '';
+      const res = await api('/api/accounts/reset-tab', 'POST', { serial: targetSerial || null });
+      if (res.ok) {
+        if (res.state) renderState(res.state);
+        showToast(`Tab ${targetSerial} đã chuyển về dùng file CSV chung data/accounts.csv`, 'info');
+      } else {
+        showToast(res.error || 'Không thể chuyển về CSV chung', 'error');
+      }
+    }
+    document.getElementById('btn-reload-csv').onclick = async () => {
+      const res = await api('/api/accounts/reload', 'POST', {});
+      if (res.state) renderState(res.state);
+      showToast('Đã nạp lại danh sách CSV hiện tại', 'info');
+    };
+
+    // Config Modals (CHECKIN vs Feature A vs B/C/D)
+    function openConfigModal(id) {
+      if (id === 'CHECKIN') {
+        const c = appState.checkin_config || {};
+        document.getElementById('cfgc-acc-row').value = c.account_row ?? 0;
+        document.getElementById('cfgc-thr').value = c.match_threshold ?? 0.8;
+        document.getElementById('cfgc-poll').value = c.poll_interval_sec ?? 0.35;
+        document.getElementById('cfgc-quest-scrolls').value = c.quest_max_scrolls ?? 4;
+        document.getElementById('cfgc-gift-scrolls').value = c.gift_max_scrolls ?? 6;
+        document.getElementById('cfgc-pass-swipes').value = c.pass_max_swipes ?? 6;
+        document.getElementById('cfgc-shop-scrolls').value = c.shop_max_scrolls ?? 25;
+        document.getElementById('cfgc-lobby-timeout').value = c.lobby_timeout_sec ?? 180;
+        document.getElementById('cfgc-wheel').checked = c.enable_wheel !== false;
+        document.getElementById('cfgc-mail').checked = c.enable_mail !== false;
+        document.getElementById('cfgc-quests').checked = c.enable_daily_quests !== false;
+        document.getElementById('cfgc-gift').checked = c.enable_today_gift !== false;
+        document.getElementById('cfgc-little-mouse').checked = c.enable_little_mouse_event !== false;
+        document.getElementById('cfgc-snowfield').checked = c.enable_snowfield_event !== false;
+        document.getElementById('cfgc-christmas').checked = c.enable_christmas_event !== false;
+        document.getElementById('cfgc-fast-growth').checked = c.enable_fast_growth_event !== false;
+        document.getElementById('cfgc-pass').checked = c.enable_play_pass !== false;
+        document.getElementById('cfgc-shop').checked = c.enable_shop !== false;
+        document.getElementById('config-checkin-modal').classList.remove('hidden');
+        return;
+      }
+
+      if (id === 'A') {
+        const h = appState.harvest_config;
+        document.getElementById('cfga-jx').value = h.joystick_x;
+        document.getElementById('cfga-jy').value = h.joystick_y;
+        document.getElementById('cfga-jdx').value = h.joystick_dx;
+        document.getElementById('cfga-jdy').value = h.joystick_dy;
+        document.getElementById('cfga-jhold').value = h.joystick_hold_ms;
+        document.getElementById('cfga-walk-steps').value = h.walk_max_steps;
+        document.getElementById('cfga-max-pots').value = h.max_pots;
+        document.getElementById('cfga-poll').value = h.poll_interval_sec;
+        document.getElementById('cfga-thr').value = h.match_threshold;
+        document.getElementById('cfga-start-row').value = h.start_row || 1;
+        document.getElementById('cfga-end-row').value = h.end_row || 0;
+        document.getElementById('cfga-harvest-delay').value = h.harvest_delay_sec ?? 2.0;
+        document.getElementById('cfga-plant-delay').value = h.plant_delay_sec ?? 3.5;
+        document.getElementById('cfga-min-acc-sec').value = h.min_account_duration_sec ?? 390;
+        document.getElementById('cfga-run-checkin').checked = !!h.run_checkin_before_harvest;
+        document.getElementById('cfga-skip-done-today').checked = h.skip_done_today !== false;
+        document.getElementById('cfga-safe-blank').checked = !!h.tap_safe_blank_on_popup;
+        document.getElementById('cfga-pots').value = (h.pot_coords || []).map(p => `${p[0]},${p[1]}`).join('; ');
+        document.getElementById('config-a-modal').classList.remove('hidden');
+        return;
+      }
+
+      if (id === 'B') {
+        const m = appState.mining_config || {};
+        document.getElementById('cfgb-nav-mode').value = m.nav_mode || 'robot';
+        document.getElementById('cfgb-start-zone').value = m.start_zone || 'OBBY_RACE';
+        document.getElementById('cfgb-max-rocks').value = m.max_rocks ?? 0;
+        document.getElementById('cfgb-zone-switch').value = m.zone_switch_sec ?? 45;
+        document.getElementById('cfgb-hammer-slot').value = m.hammer_slot ?? 1;
+        document.getElementById('cfgb-max-mine').value = m.max_mine_sec ?? 28;
+        document.getElementById('cfgb-max-miss').value = m.max_miss_retries ?? 3;
+        document.getElementById('cfgb-hx').value = m.hit_x ?? 763;
+        document.getElementById('cfgb-hy').value = m.hit_y ?? 336;
+        document.getElementById('cfgb-jx').value = m.joystick_x ?? 149;
+        document.getElementById('cfgb-jy').value = m.joystick_y ?? 403;
+        document.getElementById('cfgb-reboot-min').value = m.auto_reboot_interval_min ?? 360;
+        document.getElementById('config-b-modal').classList.remove('hidden');
+        return;
+      }
+
+      const feat = appState.features.find(f => f.id === id);
+      if (!feat) return;
+      editingFeatureId = id;
+      document.getElementById('modal-title').textContent = `Cấu hình Chức năng ${feat.code}`;
+      document.getElementById('cfg-name').value = feat.name;
+      document.getElementById('cfg-action-type').value = feat.action_type;
+      document.getElementById('cfg-keycode').value = feat.keycode || '';
+      document.getElementById('cfg-x').value = feat.tap_x;
+      document.getElementById('cfg-y').value = feat.tap_y;
+      document.getElementById('cfg-param-label').textContent = `${feat.param_label} (${feat.param_unit})`;
+      document.getElementById('cfg-param').value = feat.param_value;
+      document.getElementById('config-modal').classList.remove('hidden');
+    }
+
+    const closeConfigCheckinModal = () => document.getElementById('config-checkin-modal').classList.add('hidden');
+    document.getElementById('btn-close-checkin-modal').onclick = closeConfigCheckinModal;
+    document.getElementById('btn-cancel-checkin-modal').onclick = closeConfigCheckinModal;
+    document.getElementById('btn-save-checkin-modal').onclick = async () => {
+      const res = await api('/api/feature/config', 'POST', {
+        id: 'CHECKIN',
+        account_row: parseInt(document.getElementById('cfgc-acc-row').value, 10) || 0,
+        match_threshold: parseFloat(document.getElementById('cfgc-thr').value) || 0.8,
+        poll_interval_sec: parseFloat(document.getElementById('cfgc-poll').value) || 0.65,
+        quest_max_scrolls: parseInt(document.getElementById('cfgc-quest-scrolls').value, 10) || 1,
+        gift_max_scrolls: parseInt(document.getElementById('cfgc-gift-scrolls').value, 10) || 6,
+        pass_max_swipes: parseInt(document.getElementById('cfgc-pass-swipes').value, 10) || 6,
+        shop_max_scrolls: parseInt(document.getElementById('cfgc-shop-scrolls').value, 10) || 25,
+        lobby_timeout_sec: parseFloat(document.getElementById('cfgc-lobby-timeout').value) || 180,
+        enable_wheel: document.getElementById('cfgc-wheel').checked,
+        enable_mail: document.getElementById('cfgc-mail').checked,
+        enable_daily_quests: document.getElementById('cfgc-quests').checked,
+        enable_today_gift: document.getElementById('cfgc-gift').checked,
+        enable_little_mouse_event: document.getElementById('cfgc-little-mouse').checked,
+        enable_snowfield_event: document.getElementById('cfgc-snowfield').checked,
+        enable_christmas_event: document.getElementById('cfgc-christmas').checked,
+        enable_fast_growth_event: document.getElementById('cfgc-fast-growth').checked,
+        enable_play_pass: document.getElementById('cfgc-pass').checked,
+        enable_shop: document.getElementById('cfgc-shop').checked,
+      });
+      if (res.state) renderState(res.state);
+      closeConfigCheckinModal();
+      showToast('Đã lưu cấu hình Điểm danh vào data/config.json', 'ok');
+    };
+
+    const closeConfigAModal = () => document.getElementById('config-a-modal').classList.add('hidden');
+    const closeConfigBModal = () => document.getElementById('config-b-modal').classList.add('hidden');
+    document.getElementById('btn-close-b-modal').onclick = closeConfigBModal;
+    document.getElementById('btn-cancel-b-modal').onclick = closeConfigBModal;
+    document.getElementById('btn-save-b-modal').onclick = async () => {
+      const res = await api('/api/feature/config', 'POST', {
+        id: 'B',
+        nav_mode: document.getElementById('cfgb-nav-mode').value,
+        start_zone: document.getElementById('cfgb-start-zone').value,
+        max_rocks: parseInt(document.getElementById('cfgb-max-rocks').value, 10) || 0,
+        zone_switch_sec: parseFloat(document.getElementById('cfgb-zone-switch').value) || 45,
+        hammer_slot: parseInt(document.getElementById('cfgb-hammer-slot').value, 10) || 0,
+        max_mine_sec: parseFloat(document.getElementById('cfgb-max-mine').value) || 28,
+        max_miss_retries: parseInt(document.getElementById('cfgb-max-miss').value, 10) || 3,
+        hit_x: parseInt(document.getElementById('cfgb-hx').value, 10) || 763,
+        hit_y: parseInt(document.getElementById('cfgb-hy').value, 10) || 336,
+        joystick_x: parseInt(document.getElementById('cfgb-jx').value, 10) || 149,
+        joystick_y: parseInt(document.getElementById('cfgb-jy').value, 10) || 403,
+        auto_reboot_interval_min: Math.max(0, parseFloat(document.getElementById('cfgb-reboot-min').value) || 0),
+      });
+      if (res.state) renderState(res.state);
+      closeConfigBModal();
+      showToast('Đã lưu cấu hình Chức năng B (Đập đá) vào data/config.json', 'ok');
+    };
+    document.getElementById('btn-close-a-modal').onclick = closeConfigAModal;
+    document.getElementById('btn-cancel-a-modal').onclick = closeConfigAModal;
+    document.getElementById('btn-use-picked-joystick').onclick = () => {
+      document.getElementById('cfga-jx').value = pickedX;
+      document.getElementById('cfga-jy').value = pickedY;
+    };
+    document.getElementById('btn-save-a-modal').onclick = async () => {
+      const potsRaw = document.getElementById('cfga-pots').value.trim();
+      const potCoords = [];
+      if (potsRaw) {
+        potsRaw.split(';').forEach(seg => {
+          const parts = seg.split(',').map(v => parseInt(v.trim(), 10));
+          if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+            potCoords.push([parts[0], parts[1]]);
+          }
+        });
+      }
+      const res = await api('/api/feature/config', 'POST', {
+        id: 'A',
+        joystick_x: parseInt(document.getElementById('cfga-jx').value, 10) || 135,
+        joystick_y: parseInt(document.getElementById('cfga-jy').value, 10) || 415,
+        joystick_dx: parseInt(document.getElementById('cfga-jdx').value, 10) || 0,
+        joystick_dy: parseInt(document.getElementById('cfga-jdy').value, 10) || -110,
+        joystick_hold_ms: parseInt(document.getElementById('cfga-jhold').value, 10) || 2500,
+        walk_max_steps: parseInt(document.getElementById('cfga-walk-steps').value, 10) || 5,
+        max_pots: parseInt(document.getElementById('cfga-max-pots').value, 10) || 3,
+        poll_interval_sec: parseFloat(document.getElementById('cfga-poll').value) || 0.7,
+        match_threshold: parseFloat(document.getElementById('cfga-thr').value) || 0.8,
+        start_row: parseInt(document.getElementById('cfga-start-row').value, 10) || 1,
+        end_row: parseInt(document.getElementById('cfga-end-row').value, 10) || 0,
+        harvest_delay_sec: parseFloat(document.getElementById('cfga-harvest-delay').value) || 2.0,
+        plant_delay_sec: parseFloat(document.getElementById('cfga-plant-delay').value) || 3.5,
+        min_account_duration_sec: Math.max(0, parseInt(document.getElementById('cfga-min-acc-sec').value, 10) || 0),
+        run_checkin_before_harvest: document.getElementById('cfga-run-checkin').checked,
+        skip_done_today: document.getElementById('cfga-skip-done-today').checked,
+        tap_safe_blank_on_popup: document.getElementById('cfga-safe-blank').checked,
+        pot_coords: potCoords,
+      });
+      if (res.state) renderState(res.state);
+      closeConfigAModal();
+      showToast('Đã lưu cấu hình Chức năng A vào data/config.json', 'ok');
+    };
+
+    function closeConfigModal() {
+      document.getElementById('config-modal').classList.add('hidden');
+      editingFeatureId = null;
+    }
+    document.getElementById('btn-close-modal').onclick = closeConfigModal;
+    document.getElementById('btn-cancel-modal').onclick = closeConfigModal;
+    document.getElementById('btn-use-picked').onclick = () => {
+      document.getElementById('cfg-x').value = pickedX;
+      document.getElementById('cfg-y').value = pickedY;
+    };
+    document.getElementById('btn-save-modal').onclick = async () => {
+      if (!editingFeatureId) return;
+      const res = await api('/api/feature/config', 'POST', {
+        id: editingFeatureId,
+        name: document.getElementById('cfg-name').value,
+        action_type: document.getElementById('cfg-action-type').value,
+        keycode: document.getElementById('cfg-keycode').value,
+        tap_x: parseInt(document.getElementById('cfg-x').value, 10) || 0,
+        tap_y: parseInt(document.getElementById('cfg-y').value, 10) || 0,
+        param_value: parseInt(document.getElementById('cfg-param').value, 10) || 1,
+      });
+      if (res.state) renderState(res.state);
+      closeConfigModal();
+      showToast('Đã lưu cấu hình chức năng', 'ok');
+    };
+
+    // ADB Path Modal
+    document.getElementById('btn-open-adb-modal').onclick = () => {
+      document.getElementById('input-adb-path').value = (appState && appState.adb_path) || '';
+      document.getElementById('adb-modal').classList.remove('hidden');
+    };
+    const closeAdbModal = () => document.getElementById('adb-modal').classList.add('hidden');
+    document.getElementById('btn-close-adb').onclick = closeAdbModal;
+    document.getElementById('btn-cancel-adb').onclick = closeAdbModal;
+    document.getElementById('btn-save-adb').onclick = async () => {
+      const state = await api('/api/adb-path', 'POST', {
+        adb_path: document.getElementById('input-adb-path').value,
+      });
+      renderState(state);
+      closeAdbModal();
+    };
+
+    // Preview mode & template list toggle
+    document.getElementById('mode-pick').onclick = () => setPreviewMode('pick');
+    document.getElementById('mode-crop').onclick = () => setPreviewMode('crop');
+    document.getElementById('btn-toggle-tpl-list').onclick = () => {
+      tplListCollapsed = !tplListCollapsed;
+      document.getElementById('template-list').classList.toggle('hidden', tplListCollapsed);
+    };
+
+    // Template group filter pills
+    document.querySelectorAll('.tpl-group-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        currentTplGroup = pill.getAttribute('data-tpl-group') || 'all';
+        document.querySelectorAll('.tpl-group-pill').forEach(p => {
+          p.className = 'tpl-group-pill h-6 px-2.5 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[10px] font-semibold transition-colors';
+        });
+        pill.className = 'tpl-group-pill h-6 px-2.5 rounded-full bg-primary-container text-on-primary-container text-[10px] font-semibold transition-colors';
+        templateOptionsKeySig = '';
+        if (appState) renderState(appState);
+      });
+    });
+
+    // Filter pills
+    document.querySelectorAll('.filter-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        currentFilter = pill.getAttribute('data-filter');
+        document.querySelectorAll('.filter-pill').forEach(p => {
+          p.className = 'filter-pill h-7 px-3 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[11px] font-semibold transition-colors';
+        });
+        pill.className = 'filter-pill h-7 px-3 rounded-full bg-primary-container text-on-primary-container text-[11px] font-semibold transition-colors';
+        if (appState) renderState(appState);
+      });
+    });
+
+    // Buttons wiring
+    document.getElementById('btn-header-scan').onclick = scanTabs;
+    document.getElementById('btn-scan-tabs').onclick = scanTabs;
+    document.getElementById('btn-recapture').onclick = capturePreview;
+    document.getElementById('btn-recapture-crop').onclick = capturePreview;
+    document.getElementById('btn-quick-shot').onclick = capturePreview;
+    document.getElementById('btn-run-all').onclick = async () => renderState(await api('/api/feature/toggle-all', 'POST', { enabled: true }));
+    document.getElementById('btn-stop-all').onclick = async () => {
+      renderState(await api('/api/feature/toggle-all', 'POST', { enabled: false, all_tabs: true }));
+      showToast('Đã gửi lệnh dừng tức thì toàn bộ các tab!', 'info');
+    };
+    document.getElementById('btn-quick-tap').onclick = async () => {
+      await api('/api/action', 'POST', { action: 'tap', x: pickedX, y: pickedY });
+      await refreshState();
+    };
+    document.getElementById('btn-quick-back').onclick = async () => {
+      await api('/api/action', 'POST', { action: 'key', keycode: 'KEYCODE_BACK' });
+      await refreshState();
+    };
+    document.getElementById('btn-quick-home').onclick = async () => {
+      await api('/api/action', 'POST', { action: 'key', keycode: 'KEYCODE_HOME' });
+      await refreshState();
+    };
+    document.getElementById('btn-clear-log').onclick = async () => {
+      const res = await api('/api/logs/clear', 'POST', {});
+      if (res.state) renderState(res.state);
+    };
+
+    // Init & live polling
+    refreshState().then(() => {
+      if (appState && appState.target_serial) capturePreview();
+    });
+    setInterval(refreshState, 1500);
+  </script>
+</body>
+</html>
