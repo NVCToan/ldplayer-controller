@@ -3,71 +3,75 @@ name: ldplayer-playtogether-fsm
 description: >-
   Use this skill when working on the ldplayer-controller Windows desktop app
   (LDController.exe) that automates Play Together VNG on LDPlayer 14 (960x540
-  DPI 160) via ADB, OpenCV, and Finite State Machines (FSM), including Checkin,
-  Harvest/Plant, Combo CSV, per-tab CSV isolation, OpenCV detectors, unit tests,
-  and PyInstaller builds.
+  DPI 160) via WGC/Win32/ADB, DirectML ONNX/OpenCV, and Finite State Machines
+  (FSM), including Checkin, Harvest/Plant, Mining (Feature B), Fishing (Feature C),
+  per-tab CSV isolation, model training, unit tests, and PyInstaller builds.
 ---
 
-# LDPlayer Controller — Play Together VNG FSM & OpenCV Skill
+# LDPlayer Controller — Play Together VNG FSM, Vision & Performance Skill
 
-Technical runbook and architecture reference for `C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller`.
+Concise technical runbook for `C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller`.
 
-## 1. Core Architecture & Portability
+## 1. Core Architecture & High-Performance Stack
 
-100% portable layout — every path resolves relative to `APP_ROOT` (script dir or `.exe` dir) and `BUNDLE_ROOT` (`_MEIPASS` when frozen). Never hardcode user-specific absolute paths in code.
+100% portable layout — every path resolves relative to `APP_ROOT` (script dir or `.exe` dir) and `BUNDLE_ROOT` (`_MEIPASS` when frozen). Never hardcode user-specific paths or secrets.
 
-- `adb_client.py`: Background ADB wrapper (`screencap -p`, `tap`, `swipe`, `motionevent DOWN/MOVE/UP`, `keyevent`, `text`, `get_foreground_package`, `launch_app`, `force_stop_app`).
-- `vision.py`: OpenCV engine with `_TEMPLATE_CACHE` (mtime/size-validated), `38` registered templates (`18` Harvest + `20` Checkin), NMS template matching, HSV color detectors, brightness/saturation guards, and Hough Circle detectors.
-- `workflows/checkin_flow.py`: `CheckinWorkflow` FSM (no logout at end so it chains into Harvest):
+- `adb_client.py` (Ultra-low-latency Capture & Input):
+  - **5-Tier `screencap_bgr_fast()`**: T1 **WGC D3D11 (`_WGCWindowStream`, `windows-capture`, ~0.6 ms)** → T2 Win32 `PrintWindow` (~26 ms) → T3 ADB TCP socket (~365 ms) → T4 subprocess → T5 PNG.
+  - **Zero-latency Win32 Input**: `PostMessageW` (`WM_LBUTTONDOWN/MOVE/UP`) directly to LDPlayer `RenderWindow` (**`bind_hwnd`**, `<0.1 ms` verified via `/dev/input/event4`) for `tap`, `touch_down`, `touch_move`, `touch_up`. Auto-falls back to Persistent ADB Shell `input` when window is minimized.
+  - **CRITICAL GOTCHA**: `PostMessageW` to `subWin` delivers `0` events — ONLY `RenderWindow` (`bind_hwnd`) feeds `/dev/input/event4`. Never use `sendevent` shell chains (spawns 8 processes, ~326 ms).
+- `vision.py` (DirectML GPU + OpenCV Engine):
+  - `_OnnxModelRunner` auto-selects discrete GPU (`NVIDIA GeForce GTX 1650`) via DXGI `ctypes` (`onnxruntime-directml`, `DmlExecutionProvider`) with **per-model `self.lock`** (parallel Mining + Fishing tabs never contend on a global lock), auto-detects `input_size`, falls back cleanly to OpenCV DNN (`cv2.setNumThreads(4)`).
+  - `_TEMPLATE_CACHE` (mtime/size-validated), NMS template matching, HSV/Hough detectors, Mining AI (`models/mining_rock.onnx`), Fishing Bite AI (`models/fishing_bite.onnx`), Shadow AI (`models/fishing/*.onnx`).
+- `workflows/checkin_flow.py`: `CheckinWorkflow` FSM (no logout so it chains into Harvest):
   - `ENSURE_IN_LOBBY` → `CLAIM_MAIL` → `DAILY_QUESTS` → `TODAY_GIFT` → `SNOWFIELD_EVENT` → `CHRISTMAS_EVENT` → `PLAY_PASS` → `SHOP_FREE_REWARDS` → `COMPLETED`.
-- `workflows/harvest_flow.py`: `HarvestWorkflow` FSM (multi-account CSV + optional Combo Checkin):
-  - `LOGIN_PROMPT` / `CHECKIN` → `LOGIN_METHODS` → `ZING_FORM` → `WAIT_AND_CLEAR_POPUPS` → `GO_HOME` → (`FARM_TUTORIAL`) → `WALK_INTO_HOUSE` → `HARVEST_AND_PLANT` → `LOGOUT`.
-- `web_server.py`: Local HTTP server + `pywebview` native window, per-serial `TabSession`, thread-safe logs/CSV, startup `_cleanup_stale_mei_dirs()` for PyInstaller `_MEI*` temp folders.
-- `web_ui/index.html`: Dark Mode **Obsidian Command** UI (Device tabs, Live Preview Pick/Drag-to-Crop, Feature cards with Pause/Resume, Per-Tab CSV & Failed Accounts viewer, Logs).
-- `build_exe.py`: Packages `LDController.exe` (`PyInstaller --onefile --windowed`). Always delete temporary `build/` and `dist/` directories after verifying `LDController.exe`.
-- `tests/test_vision_and_fsm.py`: Offline unit test suite (`34` tests covering Vision, Harvest FSM, Checkin FSM, Combo, Pause/Resume, Failed Accounts, Per-Tab CSV).
+- `workflows/harvest_flow.py`: `HarvestWorkflow` FSM (multi-account CSV + Combo Checkin):
+  - `LOGIN_PROMPT`/`CHECKIN` → `LOGIN_METHODS` → `ZING_FORM` → `WAIT_AND_CLEAR_POPUPS` → `GO_HOME` → (`FARM_TUTORIAL`) → `WALK_INTO_HOUSE` → `HARVEST_AND_PLANT` → `LOGOUT`.
+- `workflows/mining_flow.py` (**Feature B — Đập đá**):
+  - `TELEPORT_ZONE` (`Obby Race` ↔ `Zombie Virus`) → `SEARCH_ROCK` (`nav_mode="robot"` A* 55×55 grid + Plaza Map GPS + self-learning heatmap/fake-rock memory, or `"fixed"`) → `APPROACH_AND_MINE` (2-class `rock_far`/`rock_hit` + 4-layer Pet guard + auto-repair + `Bảo quản`).
+  - **Model `models/mining_rock.onnx` (`rock_v6`, 640×640)**: fine-tuned with Haunted House graveyard tombstone Hard Negatives (`mAP50=0.944`, `0/46` close tombstone FPs, `20/20` real Zombie rocks).
+  - **Per-Zone Switch Timeout**: `zone_switch_sec_obby` & `zone_switch_sec_zombie` via `MiningConfig.get_effective_zone_switch_sec(zone)`. Custom values (>0, min `10s`) are respected verbatim even in `robot` mode; `0` falls back to legacy `zone_switch_sec` rules.
+  - **Miss-Bubble Anti-Loop**: Never reset `consecutive_misses` when a miss bubble temporarily fades between swings; increment `_spot_fake_skips` even when a miss bubble briefly occludes a fake prop.
+- `workflows/fishing_flow.py` (**Feature C — Câu cá**):
+  - **Bite AI (`models/fishing_bite.onnx`, 416×416, ~20 ms on GTX 1650 DirectML)** + shadow filter (`models/fishing/*.onnx`).
+  - **Giant Fish (shadow 6/7)**: `has_giant_fish_hp_bar()`, green player `find_character_nameplate()` (night/wings-safe), multi-color + bright-core `find_exclamation_above_nameplate()`, anti-early-pull X-distance guard, and **edge-triggered multi-pull reeling (~30 FPS)**.
+  - **5-Rarity & Badges + Selective Sell/Keep**: `_locate_fish_rarity_circle()` classifies `white` (cream/beige), `green`, `blue`, `purple`, `vvip` (holographic animated); `has_fish_crown()`, `has_fish_new_badge()`, `has_fish_new_record()`. Configurable `sell_rarities` + `keep_crown`/`keep_new`/`keep_new_record`.
+  - **2-Step Crown/VIP Sell Confirm**: `find_fishing_confirm_sell_dialog()` (3-layer dimmed + white card + orange/blue button pair) + `_confirm_sell_if_asked` with fast exit for common fish.
+- `web_server.py` & `web_ui/index.html`:
+  - `pywebview` native Dark Mode (*Obsidian Command*) UI, per-serial `TabSession`, `/api/state?hash=...` MD5 delta-hash + `document.hidden` polling pause to eliminate WebView2 idle CPU overhead, startup `_cleanup_stale_mei_dirs()`.
+- `build_exe.py`: Packages `LDController.exe` (`PyInstaller --onefile --windowed`, bundles `onnxruntime` + `windows_capture` + `models/` + `templates/`). Always delete temporary `build/` and `dist/` after verifying root `LDController.exe`.
 
-## 2. Battle-Tested FSM & OpenCV Rules
+## 2. Battle-Tested FSM, OpenCV & System Gotchas
 
-### A. Shared Resilience Patterns
-- **Already-Logged-In Support**: Combo mode delegates entry straight to `CheckinWorkflow._state_ensure_in_lobby(acc)`; standalone Harvest falls through `LOGIN_PROMPT` into `WAIT_AND_CLEAR_POPUPS` (and returns `__NEED_LOGIN__` if login appears late).
-- **Never Click Exit-Game OK**: When `icon_phone` is visible but dimmed (`brightness_ratio < 0.75`), NEVER click `btn_ok_blue` (could be *"Bạn có chắc muốn thoát trò chơi không?"*); always send `KEYCODE_BACK`.
-- **Never Send ESC During Loading**: Only dismiss static popups after frame diff `< 1.5` for settle duration.
-- **3-Minute Frozen App Recovery**: Waiting `>= 180s` without reaching Lobby raises `_GameFrozen` → `force_stop_app` + `launch_app`.
-- **Self-Healing Lobby Re-Entry (`_reenter_panel_if_in_lobby`)**: Inside `DAILY_QUESTS`, `TODAY_GIFT`, `SNOWFIELD_EVENT`, `CHRISTMAS_EVENT`, `PLAY_PASS`, and `SHOP_FREE_REWARDS`, if the panel's own lobby icon appears bright (`>= 0.75`), immediately tap it to re-enter.
-- **Pause & Resume (`pause_event`)**: Freezes timeout timers (`_consume_paused_sec()`), releases Joystick `touch_up` cleanly if paused mid-walk, resumes exact account & state.
-- **ADB Disconnect Guard (`is_adb_disconnect_error`)**: Stops CSV loop immediately on `device offline` / `not found` / `OutOfMemoryError` instead of burning remaining CSV rows. Calls `gc.collect()` per account.
+### A. Shared Resilience & Android/LDPlayer Internals
+- **Play Together v2.34.1 `EXIT_SELF (status=0)` Crash Root Cause**: Unity 6 + ARM64 binary translation (`libhoudini`) + 5 Chrome/Vuplex WebView processes consume **2.2–2.7 GB** right after lobby entry. On LDPlayer 14 with `4096 MB` RAM and **`Swap = 0 MB`**, VM RAM hits `<600 MB` free, kills `com.android.chrome:sandboxed_process0`, and Play Together calls `exit(0)` cleanly (0 tombstones/native crashes). **Fix**: allocate **6144–8192 MB RAM/tab** on 32 GB hosts, randomize cloned IMEI/Android ID (`!HaeginSecurity!` Play Integrity `-100`), keep Mining RAM reboot cycle around `180–240 min`.
+- **Already-Logged-In & Popups**: Never click `btn_ok_blue` when `icon_phone` is dimmed (`brightness_ratio < 0.75`) — send `KEYCODE_BACK`. Never send ESC during loading (require static frame diff `< 1.5`). Wait `>= 180s` without Lobby → `_GameFrozen` → `force_stop_app` + `launch_app`.
+- **Pause/Resume & Disconnect**: Freeze timers (`_consume_paused_sec()`), release Joystick `touch_up` cleanly; stop CSV loop immediately on `is_adb_disconnect_error()`.
 
-### B. Checkin Specifics
-- **Daily Quests (`_state_daily_quests`)**: Default `quest_max_scrolls = 1` (wide swipe `0.80 -> 0.26`). Only retries empty refresh frame when `claimed_here > 0` / `tapped_vip_here > 0`, and only scrolls back to top if bottom had claims.
-- **Optional Events (`icon_event` — `Giới hạn` tab)**:
-  - `enable_snowfield_event`: Opens `event_snowfield_checkin` (top of list) → taps bright neon yellow-lime tile via `vision.find_snowfield_claimable_tile()` (`H 27..46, S 75..185, V >= 225, area >= 5500, raw_ratio >= 0.40`; ignores claimed gray tiles, locked cyan tiles, and small Day 6 yellow card pack). Keeps Event panel open if `enable_christmas_event` is also enabled!
-  - `enable_christmas_event`: Scrolls left sidebar (`x ~ 14%`) → opens `event_christmas_calendar` → taps white-glowing today tile via `vision.find_christmas_glowing_tile()` (rejects purple diamond paid missed days).
-- **Shop (`_state_shop_free_rewards`)**:
-  - Scrolls strictly along **safe empty right margin (`x = 95%`)** so swiping never taps paid items.
-  - Upper sections: Opens free boxes (`find_shop_purple_claim_buttons` → `_handle_shop_box_detail` `0/5 -> 5/5`; rejects top/bottom ROI-clipped banners & low-fill `499k` art), claims `Sản phẩm đặc biệt` (`btn_shop_special_plus`), and dismisses `BASIC` reward cards reliably (`vision.is_basic_reward_card_screen`).
-  - Bottom currency section (`Sản phẩm tiền tệ`): As soon as `shop_free_diamond_3` is seen (nudging down slightly if cut off near bottom edge), claims **ONLY** the `+ Nhận phần thưởng` button strictly underneath the `3` Purple Diamond card and immediately exits Shop.
+### B. Checkin & Harvest Specifics
+- **Checkin**: Daily Quests default `quest_max_scrolls = 1`. Events (`icon_event`): Snowfield neon-lime (`find_snowfield_claimable_tile`) & Christmas glowing tile (`find_christmas_glowing_tile`). Shop: swipe strictly along empty right margin `x = 95%`; bottom currency section claims ONLY `+ Nhận phần thưởng` under `shop_free_diamond_3`.
+- **Harvest**: Check `_find_clear_my_house()` (`btn_my_house`) before opening Phone. Multi-scale `find_tutorial_hand` + `has_walk_controls()` Hough Jump detector + `_hud_overlap_zone()` dodge.
+- **Per-Tab CSV & Secrets**: `data/accounts_<serial>.csv` persisted in `data/config.json` (`tab_csvs`); failed rows auto-save to `data/failed_accounts.csv`. Never expose passwords in UI, logs, API, or `results.csv`.
 
-### C. Harvest Specifics
-- **Farm Yard Direct `Nhà ta` (`_state_go_home`)**: Always checks `_find_clear_my_house()` (`btn_my_house`, threshold `max(0.72, thr - 0.08)`) on HUD **before** opening Phone — because when already in the Farm / Home yard, Phone has no `"Vào nhà"` (`btn_go_home`) button.
-- **Farm Tutorial (`_state_farm_tutorial`)**: Multi-scale `vision.find_tutorial_hand` `(1.0, 0.88, 0.80, 1.08)` + `16px` closed-loop fingertip follow-up tap + Hough Circle Jump button detector `vision.has_walk_controls()` for background-invariant Joystick walking.
-- **HUD-Overlap Dodge**: `_hud_overlap_zone()` avoids Jump `~(843, 426, r=74)` and Joystick `~(149, 403, r=68)`, nudging via `_dodge_hud_overlap` (`550ms`) when a pot/tick is occluded.
+### C. YOLO Model Training (`.venv_train`)
+- Training env: `.venv_train\Scripts\python.exe` (`torch 2.5.1+cu121`, `ultralytics`, `onnx 1.23.2`), scripts `tools/train_mining_yolo.py` & `tools/train_fishing_bite_yolo.py`.
+- **GTX 1650 (4 GB VRAM) Gotcha**: When LDPlayer/DWM shares VRAM and free VRAM `< 3.5 GB`, CUDA spills to WDDM Shared RAM (~12.6 s/it — **4–8x slower than CPU**!). Keep `free_gb >= 3.5` guard so training automatically runs on multi-core CPU (~3.1 s/it, `batch=16`). Always export ONNX with `opset=12, simplify=False` for full OpenCV DNN + DirectML compatibility.
 
-### D. Multi-Tab CSV & Failed Accounts
-- Each LDPlayer tab (`serial`) can import its own CSV (`data/accounts_<serial>.csv`) persisted in `data/config.json` (`tab_csvs`), without touching other tabs or the shared `data/accounts.csv`.
-- Failed / manual-check accounts auto-save to `data/failed_accounts.csv` (auto-removed once they succeed), with `"Chỉ chạy lại acc lỗi"` toggle (`use_failed_accounts`).
-- Never expose passwords in UI, API responses, logs, or `results.csv`.
+### D. Windows PowerShell & Build Hygiene
+- Shell is **Windows PowerShell 5.1**: avoid `&&`/`||` and fragile inline `python -c` double-quote escaping — write diagnostic scripts to `<scratch>/*.py`.
+- Always check `Get-Process -Name LDController -ErrorAction SilentlyContinue` before `python build_exe.py` (if running, root `LDController.exe` is locked).
 
 ## 3. Standard Verification & Build Commands
 
 Run from `C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller`:
 
 ```powershell
-# 1. Syntax check + full unit test suite
-python -m py_compile adb_client.py vision.py web_server.py workflows/checkin_flow.py workflows/harvest_flow.py tests/test_vision_and_fsm.py
+# 1. Compile check + unit tests (Mining + Fishing + Harvest/Checkin)
+python -m py_compile adb_client.py vision.py web_server.py workflows\mining_flow.py workflows\fishing_flow.py
+python -m unittest tests.test_mining_flow tests.test_fishing_flow -v
 python -m unittest discover -s tests -v
 
-# 2. Check LDController.exe is closed before rebuilding, then build & clean temp folders
+# 2. Check LDController.exe is not locked, build & clean temp folders
 Get-Process -Name LDController -ErrorAction SilentlyContinue
 python build_exe.py
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue

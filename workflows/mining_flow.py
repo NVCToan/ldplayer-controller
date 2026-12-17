@@ -23,7 +23,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -36,6 +36,7 @@ from mining_planner import RobotCoveragePlanner, get_shared_planner
 import vision
 from .harvest_flow import (
     _GameCrashed,
+    _GameFrozen,
     _StoppedByUser,
     dismiss_notification_permission,
     get_app_root,
@@ -44,8 +45,8 @@ from .harvest_flow import (
 from .runtime_guard import RuntimeHealthGuard, is_adb_disconnect_error
 
 
-class _DailyLimitReached(Exception):
-    """Dừng tự động khi đã chạm giới hạn thu thập đá trong ngày ('Hôm nay không thể thu thập thêm gì ở đây nữa!')."""
+class _NetworkReloadNeeded(Exception):
+    """Game vừa hiện hộp thoại mất mạng/mạng không ổn định (1 nút OK) -> đã bấm OK, cần chờ tải lại vào Sảnh & tele lại khu."""
 
 
 class MiningState(str, Enum):
@@ -92,6 +93,7 @@ class MiningConfig:
     screen_height: int = 540
     game_package: str = "com.vng.playtogether"
     max_crash_restarts: int = 3
+    lobby_timeout_sec: float = 180.0
     poll_interval_sec: float = 0.45
     match_threshold: float = 0.80
 
@@ -103,14 +105,15 @@ class MiningConfig:
     start_zone: str = ZONE_OBBY
     # Mục tiêu số viên đá cần đập (0 = chạy vô hạn tới khi người dùng bấm Dừng)
     max_rocks: int = 0
-    # Thời gian tìm/không đập được đá trước khi tự chuyển Obby Race <-> Zombie Virus (giây)
+    # Thời gian tìm/không đập được đá trước khi tự chuyển Obby Race <-> Zombie Virus (giây, mặc định chung)
     zone_switch_sec: float = 45.0
+    # Thời gian chuyển khu tinh chỉnh riêng cho từng khu (giây; 0 = dùng theo zone_switch_sec)
+    zone_switch_sec_obby: float = 0.0
+    zone_switch_sec_zombie: float = 0.0
     # Thời gian tối đa đập 1 cục đá (giây)
     max_mine_sec: float = 28.0
     # Số lần đập hụt tối đa trên 1 cục đá trước khi coi là đá giả / kẹt góc và bỏ qua
     max_miss_retries: int = 3
-    # Số lần chạm giới hạn ngày ('Hôm nay không thể thu thập thêm gì ở đây nữa!' / đập vỡ không ra Bảo quản) trước khi tự dừng
-    max_daily_limit_hits: int = 3
 
     # Tọa độ điều khiển chuẩn 960x540 (tự co giãn theo screen_width/height nếu cần)
     joystick_x: int = 149
@@ -130,6 +133,27 @@ class MiningConfig:
     def resolved_templates_dir(self) -> str:
         return self.templates_dir or os.path.join(get_app_root(), "templates")
 
+    def get_effective_zone_switch_sec(self, zone: str) -> float:
+        """
+        Trả về ngưỡng thời gian không đập được đá (giây) trước khi chuyển khu cho `zone`:
+        - Khi đã cấu hình riêng cho khu (`zone_switch_sec_obby` / `zone_switch_sec_zombie` > 0):
+          tôn trọng đúng thời gian người dùng thiết lập (tối thiểu 10s).
+        - Khi để 0 (config cũ / tương thích ngược): áp dụng quy tắc tự động theo `zone_switch_sec` & `nav_mode`.
+        """
+        is_robot_mode = str(getattr(self, "nav_mode", "robot") or "robot") == "robot"
+        base = max(15.0, float(self.zone_switch_sec or 45.0))
+        if zone == ZONE_OBBY:
+            custom = float(getattr(self, "zone_switch_sec_obby", 0.0) or 0.0)
+            if custom > 0.0:
+                return max(10.0, custom)
+            return max(base * 3.0, 150.0) if is_robot_mode else base
+        if zone == ZONE_ZOMBIE:
+            custom = float(getattr(self, "zone_switch_sec_zombie", 0.0) or 0.0)
+            if custom > 0.0:
+                return max(10.0, custom)
+            return max(base, 60.0) if is_robot_mode else base
+        return base
+
 
 @dataclass
 class MiningSummary:
@@ -139,7 +163,6 @@ class MiningSummary:
     repairs_done: int = 0
     zone_switches: int = 0
     fake_rocks_skipped: int = 0
-    daily_limit_hits: int = 0
     last_state: str = MiningState.IDLE.value
     note: str = ""
     updated_at: str = ""
@@ -153,7 +176,6 @@ class MiningSummary:
             "repairs_done": self.repairs_done,
             "zone_switches": self.zone_switches,
             "fake_rocks_skipped": self.fake_rocks_skipped,
-            "daily_limit_hits": self.daily_limit_hits,
             "last_state": self.last_state,
             "note": self.note,
             "updated_at": self.updated_at,
@@ -189,18 +211,24 @@ class MiningWorkflow:
         self._last_fg_check_ts: float = 0.0
         self._paused_accum_sec: float = 0.0
         self._in_popup_guard: bool = False
+        self._in_map_read: bool = False
+        self._in_relaunch_wait: bool = False
         self._last_rock_ts: float = time.monotonic()
         self._patrol_idx: int = 0
         self._obby_stage: int = 0  # 0=sang Khu 5 (mẹo tele+trái 8s), 1=sang Khu 6, 2=sang Khu 4 -> sang Zombie
         self._zombie_stage: int = 0  # 0..1 tương ứng 2 điểm GPS tại sân Nhà Ma Zombie Virus
         self._zombie_sweep_done: bool = False
         self._gps_interrupts: int = 0  # Đếm số lần bị đá cắt ngang lúc chuyển khu để ưu tiên thoát vùng cổng hồng
+        self._gps_fail_streak: int = 0  # Đếm lỗi đọc GPS liên tiếp để ngắt mạch chống tele vô hạn
         self._spot_fake_skips: int = 0  # Đếm số lần bỏ qua đá giả/đá trang trí tại cùng 1 chỗ -> >=2 thì sang khu tiếp!
         self._consecutive_aborts: int = 0  # Đếm số lần hủy đập / mất dấu liên tiếp -> >=3 thì quay lưng rời chỗ tránh kẹt 1 tảng đá trang trí!
-        self._daily_limit_hits: int = 0  # Đếm số lần liên tiếp chạm giới hạn thu thập đá trong ngày -> >= max_daily_limit_hits thì tự dừng!
         self._cam_heading_rad: float = -math.pi / 2.0  # Góc hướng nhìn camera ước lượng trên bản đồ (0=Đông, +pi/2=Nam, -pi/2=Bắc)
         self._last_gps: Optional[Tuple[int, int]] = None
         self._last_hammer_check_ts: float = 0.0
+        # Trạng thái tự động xử lý Vòng quay đầu ngày (reset theo mốc 07:00 sáng giờ game mỗi ngày!)
+        self._wheel_spun_done: bool = False
+        self._wheel_close_fails: int = 0
+        self._wheel_game_day: str = ""
         self._planner: RobotCoveragePlanner = get_shared_planner()
         self._collector: HardExampleCollector = get_shared_collector()
         self._pending_mine_snapshot: Optional[Tuple[np.ndarray, vision.MatchResult]] = None
@@ -313,6 +341,21 @@ class MiningWorkflow:
             return True
         return False
 
+    def _is_intentional_mining_ui(self, frame: np.ndarray) -> bool:
+        """
+        Nhận diện các màn hình UI do chính bot chủ động mở (Điện thoại, Chọn game, Bản đồ Plaza,
+        Popup Sửa chữa / Bảo quản) để lớp đóng popup tự động KHÔNG đóng nhầm!
+        """
+        if self._in_map_read:
+            return True
+        if vision.find_mining_repair_dialog(frame) is not None or vision.find_mining_store_button(frame) is not None:
+            return True
+        if self.state == MiningState.TELEPORT_ZONE:
+            for key in ("btn_phone_games", "game_obby_race", "game_zombie_virus"):
+                if self._has_tpl(key) and self._find(frame, key, threshold=0.72) is not None:
+                    return True
+        return False
+
     def _dismiss_unexpected_popup_if_any(self, frame: np.ndarray) -> bool:
         if self._in_popup_guard:
             return False
@@ -345,6 +388,35 @@ class MiningWorkflow:
                 return True
             finally:
                 self._in_popup_guard = False
+        # Hộp thoại thông báo hệ thống 1 nút OK ở chính giữa (VD: 'Mạng không ổn định ##4005' / mất kết nối) ->
+        # ESC không tắt được, PHẢI bấm OK rồi chờ game tải lại vào Sảnh!
+        m_net_ok = vision.find_single_ok_alert_dialog(frame)
+        if m_net_ok is not None:
+            self._in_popup_guard = True
+            try:
+                self._log(
+                    f"Đập đá [{self.state.value}]: phát hiện hộp thoại 1 nút OK (Mạng không ổn định / mất kết nối) -> "
+                    f"bấm OK ({m_net_ok.x}, {m_net_ok.y}) để tải lại vào Sảnh!",
+                    level="warn",
+                )
+                self._tap(m_net_ok.x, m_net_ok.y)
+                if self._in_relaunch_wait:
+                    self._wait(1.8)
+                    return True
+                self._wait(2.2)
+            finally:
+                self._in_popup_guard = False
+            raise _NetworkReloadNeeded("Mạng không ổn định / mất kết nối máy chủ -> đã bấm OK tải lại Sảnh")
+        # Luôn kiểm tra Vòng quay đầu ngày TRƯỚC các nhánh bấm X / gửi ESC (vì vòng quay không đóng được bằng ESC trước khi quay!)
+        if self._has_tpl("btn_wheel_go"):
+            wheel_thr = max(0.72, self.config.match_threshold - 0.06)
+            if self._find(frame, "btn_wheel_go", threshold=wheel_thr) is not None:
+                self._in_popup_guard = True
+                try:
+                    if self._handle_daily_wheel_if_present(frame):
+                        return True
+                finally:
+                    self._in_popup_guard = False
         tpl = self._tpl_path("btn_popup_close_white_x")
         if os.path.isfile(tpl):
             m_pop = vision.find_unexpected_popup_close_x(frame, tpl)
@@ -360,6 +432,37 @@ class MiningWorkflow:
                     return True
                 finally:
                     self._in_popup_guard = False
+        # Các popup quảng cáo / điểm danh / sự kiện / chọn bảng tên có nút X chuẩn (`btn_close_x`)
+        # hoặc làm tối mờ màn hình Sảnh (`icon_phone` bị dimmed) -> bấm X hoặc gửi ESC/Back đóng sạch!
+        if not self._is_intentional_mining_ui(frame):
+            if self._has_tpl("btn_close_x"):
+                m_x = self._find(frame, "btn_close_x", threshold=0.80)
+                if m_x is not None:
+                    self._in_popup_guard = True
+                    try:
+                        self._log(
+                            f"Đập đá [{self.state.value}]: phát hiện popup có nút X ({m_x.x}, {m_x.y}) -> bấm đóng ngay!",
+                            level="warn",
+                        )
+                        self._tap(m_x.x, m_x.y)
+                        self._wait(0.6)
+                        return True
+                    finally:
+                        self._in_popup_guard = False
+            if self.state in (MiningState.SEARCH_ROCK, MiningState.APPROACH_AND_MINE) and self._has_tpl("icon_phone"):
+                m_phone, dimmed = self._find_clear_phone(frame)
+                if m_phone is not None and dimmed:
+                    self._in_popup_guard = True
+                    try:
+                        self._log(
+                            f"Đập đá [{self.state.value}]: phát hiện popup che mờ Sảnh (không có nút X) -> gửi phím ESC/Back đóng lại!",
+                            level="warn",
+                        )
+                        self._back()
+                        self._wait(0.6)
+                        return True
+                    finally:
+                        self._in_popup_guard = False
         return False
 
     def _capture_bgr_fast(self) -> np.ndarray:
@@ -479,19 +582,20 @@ class MiningWorkflow:
         else:
             self.adb.swipe(self.serial, jx, jy, tx, ty, duration_ms=int(duration_ms))
 
-    def _rotate_camera(self, delta_x: int = 260, duration_ms: int = 260, y_ratio: float = 0.20) -> None:
+    def _rotate_camera(self, delta_x: int = 260, duration_ms: int = 260, y_ratio: float = 0.13) -> None:
         """
-        Kéo ngang trên VÙNG TRỜI TRỐNG phía trên đầu nhân vật (y = 20%h, x trong [24%..68%w])
-        để KHÔNG BAO GIỜ chạm trúng đầu nhân vật hay cụm icon sự kiện bên phải!
+        Kéo ngang trên VÙNG TRỜI CAO TRỐNG phía trên đầu nhân vật & tên pet (y = 13%h, x trong [20%..64%w])
+        để KHÔNG BAO GIỜ chạm trúng đầu nhân vật/pet ở giữa hay cụm icon sự kiện bên phải (x >= 65%w)
+        và icon Mặt trăng/Avatar bên trái (x <= 18%w)!
         Quy luật vật lý chứng minh 100% từ log Play Together (Bản đồ +X=Đông, +Y=Nam, góc + = CW):
         - delta_x > 0 (vuốt TRÁI -> PHẢI, x2 > x1): đưa vật thể bên PHẢI vào giữa -> camera quay PHẢI (+CW, góc TĂNG).
         - delta_x < 0 (vuốt PHẢI -> TRÁI, x2 < x1): đưa vật thể bên TRÁI vào giữa -> camera quay TRÁI (-CCW, góc GIẢM).
         """
         w, h = self.config.screen_width, self.config.screen_height
         cy = int(h * y_ratio)
-        cx = int(w * 0.46)
-        x1 = max(int(w * 0.24), min(int(w * 0.68), cx - delta_x // 2))
-        x2 = max(int(w * 0.24), min(int(w * 0.68), cx + delta_x // 2))
+        cx = int(w * 0.42)
+        x1 = max(int(w * 0.20), min(int(w * 0.64), cx - delta_x // 2))
+        x2 = max(int(w * 0.20), min(int(w * 0.64), cx + delta_x // 2))
         self._swipe(x1, cy, x2, cy, duration_ms=duration_ms)
         # Vuốt trái->phải (x2 > x1) => góc hướng nhìn TĂNG (+CW); 455px = 180°
         self._cam_heading_rad = _wrap_pi(self._cam_heading_rad + (float(x2 - x1) / CAMERA_PX_PER_180_DEG) * math.pi)
@@ -530,23 +634,34 @@ class MiningWorkflow:
         """
         char_x = w * 0.50
         cur = rock
-        swipe_y_ratio = 0.20
+        # Giữ tuyệt đối trong dải trời cao (43..92px trên 540p), KHÔNG hạ xuống vùng tên pet / đầu nhân vật
+        sky_y_ratios = (0.13, 0.08, 0.17)
+        sky_y_idx = 0
+        stuck_count = 0
         for step in range(1, max_steps + 1):
             err_x = float(cur.x) - char_x
-            if abs(err_x) <= 66.0:
+            if abs(err_x) <= 80.0:
                 return cur
             # Đá bên phải (err_x > 0) => vuốt TRÁI->PHẢI (swipe_dx > 0)
             swipe_dx = int(round(err_x * 0.30))
-            if abs(swipe_dx) < 12:
-                swipe_dx = 12 if err_x > 0 else -12
+            min_swipe = 28
+            if stuck_count > 0:
+                # Nhịp trước bị dính vùng chết cảm ứng (deadzone) -> tăng lực vuốt để vượt ngưỡng Unity!
+                swipe_dx = int(round(swipe_dx * (1.0 + 0.45 * stuck_count)))
+                min_swipe = 56
+            if abs(swipe_dx) < min_swipe:
+                swipe_dx = min_swipe if err_x > 0 else -min_swipe
             swipe_dx = max(-125, min(125, swipe_dx))
+            swipe_y_ratio = sky_y_ratios[sky_y_idx]
+            swipe_dur = 260 if stuck_count > 0 else 220
             prev_x = cur.x
             pred_x = float(cur.x) - float(swipe_dx) * 2.55
+            boost_tag = f" [bù deadzone x{stuck_count}]" if stuck_count > 0 else ""
             self._log(
-                f"Căn giữa cục đá (nhịp {step}/{max_steps}): x={cur.x} (lệch {err_x:+.0f}px) -> vuốt ngang {swipe_dx:+d}px",
+                f"Căn giữa cục đá (nhịp {step}/{max_steps}): x={cur.x} (lệch {err_x:+.0f}px) -> vuốt ngang {swipe_dx:+d}px{boost_tag}",
                 level="info",
             )
-            self._rotate_camera(delta_x=swipe_dx, duration_ms=220, y_ratio=swipe_y_ratio)
+            self._rotate_camera(delta_x=swipe_dx, duration_ms=swipe_dur, y_ratio=swipe_y_ratio)
             self._wait(0.16)
             fr = self._capture_bgr_fast()
             if self._handle_mining_popups(fr):
@@ -576,9 +691,12 @@ class MiningWorkflow:
                         return occluded
                     return None
             cur = min(rocks, key=lambda r: abs(r.x - char_x) + abs(r.y - cur.y) * 0.35)
-            # Nếu Unity bỏ qua 1 nhịp swipe (đá đứng im) -> đổi nhẹ cao độ vùng vuốt ở nhịp kế để ăn chắc 100%!
-            if abs(cur.x - prev_x) <= 4:
-                swipe_y_ratio = 0.27 if swipe_y_ratio < 0.24 else 0.18
+            # Nếu Unity bỏ qua 1 nhịp swipe (đá gần như đứng im) -> đổi cao độ trong dải trời cao & bù lực nhịp kế!
+            if abs(cur.x - prev_x) <= 8:
+                stuck_count += 1
+                sky_y_idx = (sky_y_idx + 1) % len(sky_y_ratios)
+            else:
+                stuck_count = 0
             if self._is_close_enough_to_mine(cur, w, h):
                 return cur
         return cur
@@ -596,13 +714,152 @@ class MiningWorkflow:
         y2 = max(int(h * 0.16), min(int(h * 0.78), cy + delta_y // 2))
         self._swipe(cx, y1, cx, y2, duration_ms=duration_ms)
 
+    @staticmethod
+    def _current_game_day_key() -> str:
+        """Khóa ngày game theo mốc reset 07:00 sáng (VD: 06:59 vẫn là ngày cũ, 07:00 sang ngày mới)."""
+        return (datetime.now() - timedelta(hours=7)).strftime("%Y-%m-%d")
+
+    def _sync_daily_wheel_day(self) -> None:
+        day_key = self._current_game_day_key()
+        if self._wheel_game_day != day_key:
+            self._wheel_game_day = day_key
+            self._wheel_spun_done = False
+            self._wheel_close_fails = 0
+
+    def _handle_daily_wheel_once(self, go_match: vision.MatchResult) -> None:
+        """
+        Tự động xử lý Vòng quay điểm danh đầu ngày (bật lên lúc 07:00 sáng hoặc khi relog qua ngày mới):
+        - Bấm 'GO!' quay đúng 1 lần -> xác nhận vòng quay xoay -> chờ & bấm 'OK' nhận thưởng -> gửi Back/ESC đóng lại!
+        - Tránh treo cứng Đập đá vì Vòng quay không cho đóng bằng ESC trước khi quay 1 lượt.
+        """
+        wheel_thr = max(0.72, self.config.match_threshold - 0.06)
+        self._wait(0.8)
+
+        spun_confirmed = False
+        got_ok_reward = False
+        target = go_match
+
+        for tap_try in range(1, 4):
+            before = self._capture_bgr(check_crash=False)
+            fresh_go = self._find(before, "btn_wheel_go", threshold=wheel_thr)
+            if fresh_go is not None:
+                target = fresh_go
+            elif self._has_tpl("btn_ok_blue") and self._find(before, "btn_ok_blue", threshold=wheel_thr) is not None:
+                got_ok_reward = True
+                spun_confirmed = True
+                break
+
+            h, w = before.shape[:2]
+            wheel_roi_before = before[int(h * 0.22) : int(h * 0.88), int(w * 0.25) : int(w * 0.75)]
+            self._tap(target.x, target.y)
+            self._log(
+                f"Đập đá (7h sáng): bấm 'GO!' quay vòng quay đầu ngày ({target.x}, {target.y})"
+                + (f" [thử lần {tap_try}]" if tap_try > 1 else ""),
+                level="ok",
+            )
+
+            verify_deadline = time.monotonic() + 1.8
+            while time.monotonic() < verify_deadline:
+                self._wait(0.45)
+                curr = self._capture_bgr(check_crash=False)
+                if self._has_tpl("btn_ok_blue") and self._find(curr, "btn_ok_blue", threshold=wheel_thr) is not None:
+                    spun_confirmed = True
+                    break
+                if self._find(curr, "btn_wheel_go", threshold=wheel_thr) is None:
+                    spun_confirmed = True
+                    break
+                wheel_roi_curr = curr[int(h * 0.22) : int(h * 0.88), int(w * 0.25) : int(w * 0.75)]
+                if vision.compute_frame_diff(wheel_roi_before, wheel_roi_curr) >= 3.5:
+                    spun_confirmed = True
+                    break
+            if spun_confirmed:
+                break
+
+        if spun_confirmed:
+            spin_deadline = time.monotonic() + 8.0
+            while time.monotonic() < spin_deadline:
+                frame = self._capture_bgr(check_crash=False)
+                m_ok = self._find(frame, "btn_ok_blue", threshold=wheel_thr) if self._has_tpl("btn_ok_blue") else None
+                if m_ok is not None:
+                    self._tap(m_ok.x, m_ok.y)
+                    got_ok_reward = True
+                    self._log(f"Đập đá (7h sáng): nhận thưởng vòng quay -> bấm OK ({m_ok.x}, {m_ok.y})", level="ok")
+                    self._wait(1.2)
+                    break
+                self._wait(self.config.poll_interval_sec)
+
+        if spun_confirmed or got_ok_reward:
+            self._wheel_spun_done = True
+            self._wheel_close_fails = 0
+            self._back()
+            self._log("Đập đá (7h sáng): gửi Back/ESC đóng bảng vòng quay đầu ngày!", level="info")
+            self._wait(1.1)
+
+    def _handle_daily_wheel_if_present(self, frame: np.ndarray) -> bool:
+        """Kiểm tra & xử lý Vòng quay đầu ngày (`btn_wheel_go`) nếu đang hiện trên màn hình."""
+        if not self._has_tpl("btn_wheel_go"):
+            return False
+        self._sync_daily_wheel_day()
+        wheel_thr = max(0.72, self.config.match_threshold - 0.06)
+        m_wheel = self._find(frame, "btn_wheel_go", threshold=wheel_thr)
+        if m_wheel is None:
+            return False
+        if not self._wheel_spun_done:
+            self._handle_daily_wheel_once(m_wheel)
+        else:
+            self._wheel_close_fails += 1
+            if self._wheel_close_fails >= 3:
+                self._log(
+                    "Đập đá: vòng quay đầu ngày không đóng được bằng ESC -> bấm 'GO!' quay lại 1 lượt!",
+                    level="warn",
+                )
+                self._wheel_spun_done = False
+                self._wheel_close_fails = 0
+                self._handle_daily_wheel_once(m_wheel)
+            else:
+                self._log("Đập đá: vòng quay đầu ngày đã quay xong -> gửi Back/ESC đóng bảng!", level="info")
+                self._back()
+                self._wait(1.1)
+        return True
+
+    def _is_lost_indoor_map(self, frame: np.ndarray) -> Optional[str]:
+        """
+        Phát hiện nhân vật đã đi lạc vào BÊN TRONG Trường học hoặc công trình trong nhà (không phải Plaza!):
+        1. Thấy thanh lịch tiết học trắng viền xanh ở chính giữa mép trên (`vision.is_inside_school_hud`) ->
+           100% đang ở trong Trường học (bắt ngay cả khi thanh icon góc trên phải đang thu gọn!).
+        2. Hoặc đang ở HUD sạch (`icon_phone` sáng rõ) + thấy `icon_map` bị đẩy lên hàng trên (y < 21%h)
+           nhưng KHÔNG có `icon_shop` -> 100% đang ở trong nhà/trường, không phải ngoài Plaza!
+        Trả về lý do ngắn (str) nếu xác định đi lạc vào trong nhà, hoặc None nếu bình thường.
+        """
+        if vision.is_inside_school_hud(frame):
+            return "phát hiện thanh lịch tiết học (đang ở bên trong Trường học)"
+        if not (self._has_tpl("icon_phone") and self._has_tpl("icon_map") and self._has_tpl("icon_shop")):
+            return None
+        m_phone, dimmed = self._find_clear_phone(frame)
+        if m_phone is None or dimmed:
+            return None
+        h, w = frame.shape[:2]
+        shop_roi = (int(w * 0.84), int(h * 0.06), w, int(h * 0.28))
+        if self._find(frame, "icon_shop", threshold=0.68, roi=shop_roi) is not None:
+            return None
+        # Khi ở trong Trường/phòng kín, icon Bản đồ bị đẩy lên hàng trên (y ~ 14.6%h, x ~ 88..91%w) thay vì 26.8%h ở Plaza!
+        indoor_map_roi = (int(w * 0.78), int(h * 0.06), w, int(h * 0.23))
+        m_indoor_map = self._find(frame, "icon_map", threshold=0.72, roi=indoor_map_roi)
+        if m_indoor_map is not None and m_indoor_map.y < int(h * 0.205):
+            return f"icon Bản đồ ở vị trí phòng kín ({m_indoor_map.x}, {m_indoor_map.y}) & không có Cửa hàng"
+        return None
+
     def _handle_mining_popups(self, frame: np.ndarray) -> str:
         """
-        Kiểm tra và xử lý tức thì 2 popup đặc thù khi đập đá:
+        Kiểm tra và xử lý tức thì các popup đặc thù khi đập đá:
+        - 'wheel': Vòng quay điểm danh đầu ngày (07:00 sáng) -> quay 1 lần + nhận OK + ESC đóng.
         - 'repair': Popup 'Thông tin sửa chữa' -> tick 'Không hỏi lại' (nếu chưa tick) + bấm sửa chữa.
         - 'store': Popup kết quả đập đá -> bấm nút 'Bảo quản' (+1 viên đá).
         - '': Không có popup nào.
         """
+        if self._handle_daily_wheel_if_present(frame):
+            return "wheel"
+
         m_exit = vision.find_exit_game_dialog(frame)
         if m_exit is not None:
             self._log(
@@ -612,6 +869,19 @@ class MiningWorkflow:
             self._back()
             self._wait(0.45)
             return "exit_dismissed"
+
+        m_net_ok = vision.find_single_ok_alert_dialog(frame)
+        if m_net_ok is not None:
+            self._log(
+                f"Phát hiện hộp thoại 1 nút OK (Mạng không ổn định / mất kết nối) -> bấm OK ({m_net_ok.x}, {m_net_ok.y}) tải lại Sảnh!",
+                level="warn",
+            )
+            self._tap(m_net_ok.x, m_net_ok.y)
+            if self._in_relaunch_wait:
+                self._wait(1.8)
+                return "network_ok"
+            self._wait(2.2)
+            raise _NetworkReloadNeeded("Mạng không ổn định / mất kết nối máy chủ -> đã bấm OK tải lại Sảnh")
 
         rep = vision.find_mining_repair_dialog(frame)
         if rep is not None:
@@ -635,8 +905,6 @@ class MiningWorkflow:
         if m_store is not None:
             self._tap(m_store.x, m_store.y)
             self.summary.rocks_mined += 1
-            self._daily_limit_hits = 0
-            self.summary.daily_limit_hits = 0
             self._last_rock_ts = time.monotonic()
             self._spot_fake_skips = 0
             self._consecutive_aborts = 0
@@ -800,40 +1068,216 @@ class MiningWorkflow:
                 self._wait(0.35)
         return False
 
-    def _wait_lobby_ready_after_relaunch(self, timeout_sec: float = 80.0) -> bool:
+    def _wait_lobby_ready_after_relaunch(
+        self,
+        timeout_sec: Optional[float] = None,
+        max_frozen_restarts: Optional[int] = None,
+    ) -> bool:
         """
-        Đợi game Play Together tải xong hoàn toàn sau khi văng mở lại:
-        - Tự chạm giữa màn hình chào / đóng các popup sự kiện/thông báo bằng nút X hoặc Back an toàn
-          cho tới khi thấy icon Điện thoại sáng rõ 2 nhịp liên tiếp.
-        - Khi đã vào Sảnh -> kiểm tra & tự cầm búa từ hàng chờ yêu thích ngay!
+        Đợi game Play Together tải xong hoàn toàn sau khi văng mở lại hoặc reboot LDPlayer
+        (đồng bộ đúng logic Điểm danh):
+        - Chờ tải tối đa `lobby_timeout_sec` (mặc định 180s = 3 phút) mỗi lượt, chụp với `check_crash=False`
+          để không ném `_GameCrashed` thoát ngang khỏi vòng hồi phục.
+        - Nếu đang ở màn hình chính LDPlayer (launcher mới boot nuốt lệnh launch hoặc văng sớm): tự `launch_app`
+          lại (tối đa 2 lần trong lượt) và không bấm nhầm banner quảng cáo LDPlayer.
+        - Nếu mở không lên hoặc chờ quá 3 phút vẫn chưa vào được Sảnh -> coi là game bị treo (`_GameFrozen`),
+          chủ động `force_stop_app` đóng hẳn app rồi `launch_app` mở lại (tối đa `max_crash_restarts` lần)!
+        - Khi thấy icon Điện thoại sáng rõ 2 nhịp liên tiếp -> tự kiểm tra & cầm lại búa từ hàng chờ yêu thích.
         """
-        deadline = time.monotonic() + float(timeout_sec)
-        clear_hits = 0
-        self._log("Đang chờ game tải lại vào Sảnh sau khi văng (tự đóng popup & cầm lại búa)...", level="info")
-        while time.monotonic() < deadline:
-            self._check_stop()
-            fr = self._capture_bgr()
-            if self._handle_mining_popups(fr):
-                clear_hits = 0
-                continue
-            m_phone, dimmed = self._find_clear_phone(fr)
-            if m_phone is not None and not dimmed:
-                clear_hits += 1
-                if clear_hits >= 2:
-                    self._log("Game đã vào lại Sảnh ổn định -> kiểm tra cầm búa!", level="ok")
-                    self._ensure_hammer_equipped(fr, force_slot_fallback=True)
-                    return True
-                self._wait(0.6)
-                continue
+        wait_limit = float(
+            self.config.lobby_timeout_sec if timeout_sec is None else timeout_sec
+        )
+        wait_limit = max(1.0, wait_limit)
+        max_restarts = (
+            max(0, int(self.config.max_crash_restarts))
+            if max_frozen_restarts is None
+            else max(0, int(max_frozen_restarts))
+        )
+        pkg = self.config.game_package or "com.vng.playtogether"
+        prev_relaunch_flag = self._in_relaunch_wait
+        self._in_relaunch_wait = True
+        try:
+            return self._wait_lobby_ready_after_relaunch_impl(wait_limit, max_restarts, pkg)
+        finally:
+            self._in_relaunch_wait = prev_relaunch_flag
+
+    def _wait_lobby_ready_after_relaunch_impl(
+        self,
+        wait_limit: float,
+        max_restarts: int,
+        pkg: str,
+    ) -> bool:
+
+        for frozen_attempt in range(max_restarts + 1):
+            attempt_start = time.monotonic()
+            deadline = attempt_start + wait_limit
             clear_hits = 0
-            # Thử đóng popup ưu đãi/thông báo đầu game nếu có, hoặc tap giữa màn chào
-            if self._dismiss_unexpected_popup_if_any(fr):
-                self._wait(0.8)
-                continue
-            h, w = fr.shape[:2]
-            # Chạm nhẹ vùng an toàn phía dưới-giữa (bỏ qua màn hình "Chạm để bắt đầu")
-            self._tap(int(w * 0.50), int(h * 0.82))
-            self._wait(2.2)
+            relaunch_retries = 0
+            max_relaunch_retries = 2
+            last_launcher_check = 0.0
+            stuck_on_launcher = False
+            prev_frame: Optional[np.ndarray] = None
+            static_popup_since: Optional[float] = None
+            last_esc_ts: float = 0.0
+            tapped_static_once: bool = False
+
+            self._log(
+                f"Đang chờ game tải lại vào Sảnh (tối đa {int(wait_limit)}s, lượt {frozen_attempt + 1}/{max_restarts + 1})...",
+                level="info",
+            )
+            while time.monotonic() < deadline:
+                self._check_stop()
+                now = time.monotonic()
+                if (now - last_launcher_check) >= 8.0:
+                    last_launcher_check = now
+                    if self._is_on_launcher():
+                        clear_hits = 0
+                        prev_frame = None
+                        static_popup_since = None
+                        tapped_static_once = False
+                        if relaunch_retries >= max_relaunch_retries or not hasattr(self.adb, "launch_app"):
+                            stuck_on_launcher = True
+                            break
+                        relaunch_retries += 1
+                        self._log(
+                            f"Đang chờ vào Sảnh nhưng phát hiện ở màn hình chính LDPlayer -> tự mở lại {pkg} "
+                            f"(lần {relaunch_retries}/{max_relaunch_retries})!",
+                            level="warn",
+                        )
+                        try:
+                            self.adb.launch_app(self.serial, pkg)
+                        except Exception:
+                            pass
+                        self._wait(7.0)
+                        last_launcher_check = time.monotonic()
+                        continue
+
+                fr = self._capture_bgr(check_crash=False)
+                frame_diff = vision.compute_frame_diff(prev_frame, fr) if prev_frame is not None else 99.0
+                prev_frame = fr
+                if self._handle_mining_popups(fr):
+                    clear_hits = 0
+                    static_popup_since = None
+                    tapped_static_once = False
+                    continue
+                m_phone, dimmed = self._find_clear_phone(fr)
+                if m_phone is not None and not dimmed:
+                    static_popup_since = None
+                    tapped_static_once = False
+                    clear_hits += 1
+                    if clear_hits >= 2:
+                        # Đợi thêm nhẹ 1.5s rồi kiểm tra lại lần nữa đề phòng Vòng quay / Popup quảng cáo đầu ngày trồi lên trễ!
+                        self._wait(1.5)
+                        fr_late = self._capture_bgr(check_crash=False)
+                        if self._handle_mining_popups(fr_late) or self._dismiss_unexpected_popup_if_any(fr_late):
+                            clear_hits = 0
+                            continue
+                        m_phone_late, dimmed_late = self._find_clear_phone(fr_late)
+                        if m_phone_late is None or dimmed_late:
+                            clear_hits = 0
+                            continue
+                        self._log("Game đã vào lại Sảnh ổn định -> kiểm tra cầm búa!", level="ok")
+                        self._ensure_hammer_equipped(fr_late, force_slot_fallback=True)
+                        self._last_fg_check_ts = time.monotonic()
+                        return True
+                    self._wait(0.8)
+                    continue
+                clear_hits = 0
+                # Thử đóng popup ưu đãi/thông báo đầu game nếu có
+                if self._dismiss_unexpected_popup_if_any(fr):
+                    static_popup_since = None
+                    tapped_static_once = False
+                    self._wait(0.8)
+                    continue
+                if m_phone is not None and dimmed:
+                    # Đã vào Sảnh nhưng đang bị hộp thoại/sự kiện đầu ngày che mờ -> kiểm tra Vòng quay trước, rồi X hoặc ESC/Back an toàn
+                    # (tuyệt đối không bấm btn_ok_blue khi icon_phone bị mờ để tránh bấm nhầm thoát game!)
+                    static_popup_since = None
+                    tapped_static_once = False
+                    if self._handle_daily_wheel_if_present(fr):
+                        continue
+                    m_x = self._find(fr, "btn_close_x", threshold=0.80) if self._has_tpl("btn_close_x") else None
+                    if m_x is not None:
+                        self._tap(m_x.x, m_x.y)
+                    else:
+                        self._back()
+                    self._wait(0.9)
+                    continue
+                # Khi chưa thấy icon_phone (popup toàn màn hình che kín hoặc màn hình khởi động):
+                m_x = self._find(fr, "btn_close_x", threshold=0.80) if self._has_tpl("btn_close_x") else None
+                if m_x is not None:
+                    static_popup_since = None
+                    tapped_static_once = False
+                    self._tap(m_x.x, m_x.y)
+                    self._wait(0.9)
+                    continue
+                m_ok = self._find(fr, "btn_ok_blue", threshold=0.82) if self._has_tpl("btn_ok_blue") else None
+                if m_ok is not None:
+                    static_popup_since = None
+                    tapped_static_once = False
+                    self._tap(m_ok.x, m_ok.y)
+                    self._wait(1.0)
+                    continue
+                # Nếu màn hình đứng yên tĩnh (không phải màn đen loading / đang tải dữ liệu) ->
+                # thử chạm 1 lần cho "Chạm để bắt đầu", nếu vẫn tĩnh >= 3.5s (popup toàn màn không bấm X / không chạm ngoài được) -> gửi ESC/Back!
+                is_static_non_black = (
+                    frame_diff < 1.5
+                    and float(np.mean(fr)) >= 12.0
+                    and not vision.is_download_screen(fr)
+                )
+                if is_static_non_black:
+                    if static_popup_since is None:
+                        static_popup_since = now
+                    elif (now - static_popup_since) >= 3.5 and (now - last_esc_ts) >= 2.5 and tapped_static_once:
+                        self._log(
+                            "Chờ vào Sảnh: phát hiện popup tĩnh toàn màn hình (không có nút X / không bấm ngoài được) -> gửi phím ESC/Back đóng lại!",
+                            level="warn",
+                        )
+                        self._back()
+                        last_esc_ts = time.monotonic()
+                        static_popup_since = None
+                        tapped_static_once = False
+                        self._wait(1.1)
+                        continue
+                else:
+                    static_popup_since = None
+                    tapped_static_once = False
+                h, w = fr.shape[:2]
+                # Chạm nhẹ vùng an toàn phía dưới-giữa (bỏ qua màn hình "Chạm để bắt đầu")
+                self._tap(int(w * 0.50), int(h * 0.82))
+                tapped_static_once = True
+                self._wait(2.2)
+
+            elapsed = int(max(1.0, time.monotonic() - attempt_start))
+            reason = (
+                f"Không khởi động lên được {pkg} từ màn hình chính LDPlayer"
+                if stuck_on_launcher
+                else f"Chờ quá {elapsed}s chưa vào được Sảnh chính (nghi game bị treo)"
+            )
+            if frozen_attempt >= max_restarts:
+                self._last_fg_check_ts = time.monotonic()
+                raise _GameFrozen(
+                    f"{reason} — đã tắt hẳn và mở lại game {max_restarts + 1} lần vẫn chưa vào được."
+                )
+
+            self._log(
+                f"{reason} (lần {frozen_attempt + 1}/{max_restarts}) -> tắt hẳn app {pkg} (force-stop) và mở lại!",
+                level="warn",
+            )
+            if hasattr(self.adb, "force_stop_app"):
+                try:
+                    self.adb.force_stop_app(self.serial, pkg)
+                except Exception:
+                    pass
+            self._wait(2.5)
+            if hasattr(self.adb, "launch_app"):
+                try:
+                    self.adb.launch_app(self.serial, pkg)
+                except Exception:
+                    pass
+            self._wait(8.0)
+
+        self._last_fg_check_ts = time.monotonic()
         return False
 
     # ------------------------------------------------------------------
@@ -894,8 +1338,8 @@ class MiningWorkflow:
                 entered_games = True
                 break
             if attempt == 2:
-                # Fallback tọa độ icon 'Chơi game' (góc trên trái bảng Điện thoại)
-                self._tap(int(w * 0.717), int(h * 0.180))
+                # Fallback tọa độ icon 'Chơi game' (hàng 1 cột 1 bảng Điện thoại: ~67.5%w, 25.5%h)
+                self._tap(int(w * 0.675), int(h * 0.255))
                 self._wait(1.2)
                 entered_games = True
                 break
@@ -921,6 +1365,18 @@ class MiningWorkflow:
             self._wait(0.65)
 
         if card_match is None:
+            # Nếu vẫn còn ở màn Điện thoại bên trong Trường học (có nút 'Đi tới Plaza' góc dưới phải ~87.5%w, 90.5%h) ->
+            # bấm thẳng 'Đi tới Plaza' thoát ra ngoài Plaza trước!
+            cur_chk = self._capture_bgr()
+            if self._has_tpl("btn_phone_games") and self._find(cur_chk, "btn_phone_games", threshold=0.72) is not None:
+                px, py = int(w * 0.875), int(h * 0.905)
+                self._log(
+                    f"Không mở được 'Chơi game' trực tiếp -> thử bấm 'Đi tới Plaza' ({px}, {py}) thoát về Plaza!",
+                    level="warn",
+                )
+                self._tap(px, py)
+                self._wait(3.0)
+                return False
             self._log(f"Không tìm thấy thẻ '{zone_name}' trong màn Chọn game -> quay lại Sảnh", level="warn")
             self._back()
             self._wait(0.8)
@@ -1233,30 +1689,34 @@ class MiningWorkflow:
             self._log("GPS Bản đồ: không tìm thấy nút 'Bản đồ' trên HUD -> bỏ qua đọc GPS lượt này!", level="warn")
             return None
 
-        self._tap(pos[0], pos[1])
-        self._wait(0.55)
-        map_frame = self._capture_bgr()
-        gps = vision.localize_on_plaza_map(map_frame, self.templates_dir)
-        if gps is None:
-            # Nếu mạng/máy vừa lag 0.2s chưa kịp render bản đồ -> chờ thêm 0.45s đọc lại 1 lần
-            self._wait(0.45)
+        self._in_map_read = True
+        try:
+            self._tap(pos[0], pos[1])
+            self._wait(0.55)
             map_frame = self._capture_bgr()
             gps = vision.localize_on_plaza_map(map_frame, self.templates_dir)
-        zone_info = vision.check_mining_zone_on_map(map_frame, zone=self.current_zone)
+            if gps is None:
+                # Nếu mạng/máy vừa lag 0.2s chưa kịp render bản đồ -> chờ thêm 0.45s đọc lại 1 lần
+                self._wait(0.45)
+                map_frame = self._capture_bgr()
+                gps = vision.localize_on_plaza_map(map_frame, self.templates_dir)
+            zone_info = vision.check_mining_zone_on_map(map_frame, zone=self.current_zone)
 
-        # Đóng Bản đồ ngay (nút X góc trên phải + kiểm tra HUD để TUYỆT ĐỐI không gửi Back thừa bật hộp thoại Thoát game!)
-        self._tap(int(w * 0.958), int(h * 0.072))
-        self._wait(0.32)
-        after_close = self._capture_bgr()
-        m_phone_after, _ = self._find_clear_phone(after_close)
-        map_still_open = (
-            m_phone_after is None
-            and not self._has_hammer_icon(after_close)
-            and vision.localize_on_plaza_map(after_close, self.templates_dir) is not None
-        )
-        if map_still_open:
-            self._back()
-            self._wait(0.40)
+            # Đóng Bản đồ ngay (nút X góc trên phải + kiểm tra HUD để TUYỆT ĐỐI không gửi Back thừa bật hộp thoại Thoát game!)
+            self._tap(int(w * 0.958), int(h * 0.072))
+            self._wait(0.32)
+            after_close = self._capture_bgr()
+            m_phone_after, _ = self._find_clear_phone(after_close)
+            map_still_open = (
+                m_phone_after is None
+                and not self._has_hammer_icon(after_close)
+                and vision.localize_on_plaza_map(after_close, self.templates_dir) is not None
+            )
+            if map_still_open:
+                self._back()
+                self._wait(0.40)
+        finally:
+            self._in_map_read = False
 
         if gps is not None:
             if zone_info is not None:
@@ -1270,15 +1730,24 @@ class MiningWorkflow:
     def _is_out_of_obby_red_walls(wx: int, wy: int) -> bool:
         """
         Kiểm tra tọa độ (wx, wy) đã vọt ra ngoài bản đồ 4 Khu Vàng Obby Race chưa:
-        - Biên Bắc: wy < -458 (bao trọn Khu 1 & Khu 2, chặn vọt ra ngoài rìa trên).
+        - Biên Bắc: wy < -472 (bao trọn Khu 1 & Khu 2, không tele oan khi nhích nhẹ qua mép -461).
         - Biên Đông (rìa phía trước Khu 1): wx > 48 (chặn vọt sang đường nhựa ngoài sân Obby).
-        - Biên Tây (rãnh núi phía sau): wx < -130 (chặn chui sâu vào vách núi Tây).
+        - Biên Tây:
+          * Khu 4 Sau trường (-150 <= wy <= 105): dải cỏ thật phía sau trường rộng tới wx=-185
+            (không tele oan khi robot lách đá sang wx=-154..-157 rồi đẩy ngược về Khu 1!).
+          * Khu 3 Sau khán đài (-210 <= wy < -150): west_limit = -140.
+          * Khu 2 Hông cổng (wy < -210): west_limit = -130.
         - Hành lang bên hông / phía Nam Trường học (không có đá): wx > -55 và wy > 75.
         - Biên Nam (vượt quá vùng an toàn Khinh khí cầu): wy > 165.
         """
-        west_limit = -140 if (-210 <= wy <= -30) else -130
+        if -150 <= wy <= 105:
+            west_limit = -185
+        elif -210 <= wy < -150:
+            west_limit = -140
+        else:
+            west_limit = -130
         in_school_side_corridor = (wx > -55 and wy > 75)
-        return wx > 48 or wy < -458 or wy > 165 or wx < west_limit or in_school_side_corridor
+        return wx > 48 or wy < -472 or wy > 165 or wx < west_limit or in_school_side_corridor
 
     @staticmethod
     def _is_out_of_zombie_red_walls(wx: int, wy: int) -> bool:
@@ -1446,6 +1915,16 @@ class MiningWorkflow:
         4. Khi đã đảo đủ 1 lượt hết các Khu Vàng -> tự đảo chiều xoay vòng cho lượt sau & tele sang map còn lại!
         """
         pre_fr = self._capture_bgr_fast()
+        indoor_reason = self._is_lost_indoor_map(pre_fr)
+        if indoor_reason is not None:
+            self._log(
+                f"AI Robot Hút Bụi: lạc vào phòng kín ({indoor_reason}) -> dịch chuyển ngay về {ZONE_LABELS.get(self.current_zone)}!",
+                level="warn",
+            )
+            self._gps_fail_streak = 0
+            self._state_teleport_zone(self.current_zone)
+            self._set_state(MiningState.SEARCH_ROCK)
+            return (True, None)
         pre_haz = vision.detect_pink_portal_hazard(pre_fr) if self.current_zone == ZONE_OBBY else None
         if pre_haz is not None and float(pre_haz["ratio"]) >= 0.22:
             self._avoid_pink_portal_if_ahead(pre_fr)
@@ -1455,12 +1934,34 @@ class MiningWorkflow:
 
         gps = self._read_map_gps()
         if gps is None:
+            self._gps_fail_streak += 1
             if hasattr(self.adb, "touch_down"):
-                self._log("AI Robot Hút Bụi: không đọc được GPS Bản đồ -> tự tele reset khu an toàn!", level="warn")
-                self._state_teleport_zone(self.current_zone)
+                if self._gps_fail_streak == 1:
+                    self._log(
+                        "AI Robot Hút Bụi: lần đầu không đọc được GPS Bản đồ -> đi rà cục bộ trước, tránh tele vội!",
+                        level="warn",
+                    )
+                    self._move_joystick(0, -85, duration_ms=900)
+                    self._set_state(MiningState.SEARCH_ROCK)
+                    return (True, None)
+                if self._gps_fail_streak == 2:
+                    self._log(
+                        "AI Robot Hút Bụi: không đọc được GPS Bản đồ 2 lần liên tiếp -> tự tele reset khu an toàn!",
+                        level="warn",
+                    )
+                    self._state_teleport_zone(self.current_zone)
+                    self._set_state(MiningState.SEARCH_ROCK)
+                    return (True, None)
+                self._log(
+                    f"AI Robot Hút Bụi: lỗi GPS liên tiếp ({self._gps_fail_streak} lần) -> ngắt tele chống vòng lặp, chuyển quét tại chỗ!",
+                    level="warn",
+                )
+                self._rotate_camera(delta_x=135, duration_ms=200)
+                self._move_joystick(0, -85, duration_ms=1100)
                 self._set_state(MiningState.SEARCH_ROCK)
                 return (True, None)
             return (False, None)
+        self._gps_fail_streak = 0
 
         wx, wy = int(gps["wx"]), int(gps["wy"])
         self._last_gps = (wx, wy)
@@ -1745,24 +2246,28 @@ class MiningWorkflow:
         if pos is None:
             return True
 
-        self._tap(pos[0], pos[1])
-        self._wait(0.75)
-        map_frame = self._capture_bgr()
-        info = vision.check_mining_zone_on_map(map_frame, zone=self.current_zone)
+        self._in_map_read = True
+        try:
+            self._tap(pos[0], pos[1])
+            self._wait(0.75)
+            map_frame = self._capture_bgr()
+            info = vision.check_mining_zone_on_map(map_frame, zone=self.current_zone)
 
-        # Đóng Bản đồ ngay (nút X góc trên phải + kiểm tra HUD tránh bấm Back thừa bật hộp thoại Thoát game!)
-        self._tap(int(w * 0.958), int(h * 0.072))
-        self._wait(0.45)
-        after_close = self._capture_bgr()
-        m_phone_after, _ = self._find_clear_phone(after_close)
-        map_still_open = (
-            m_phone_after is None
-            and not self._has_hammer_icon(after_close)
-            and vision.localize_on_plaza_map(after_close, self.templates_dir) is not None
-        )
-        if map_still_open:
-            self._back()
+            # Đóng Bản đồ ngay (nút X góc trên phải + kiểm tra HUD tránh bấm Back thừa bật hộp thoại Thoát game!)
+            self._tap(int(w * 0.958), int(h * 0.072))
             self._wait(0.45)
+            after_close = self._capture_bgr()
+            m_phone_after, _ = self._find_clear_phone(after_close)
+            map_still_open = (
+                m_phone_after is None
+                and not self._has_hammer_icon(after_close)
+                and vision.localize_on_plaza_map(after_close, self.templates_dir) is not None
+            )
+            if map_still_open:
+                self._back()
+                self._wait(0.45)
+        finally:
+            self._in_map_read = False
 
         if info is None:
             return True
@@ -1782,21 +2287,16 @@ class MiningWorkflow:
     def _state_search_rock(self) -> Optional[vision.MatchResult]:
         self._set_state(MiningState.SEARCH_ROCK)
         rot_steps = 0
-        zone_switch_sec = max(15.0, float(self.config.zone_switch_sec or 45.0))
+        no_hud_streak = 0
+        prev_no_hud_frame: Optional[np.ndarray] = None
 
         while True:
             self._check_stop()
             if self.config.max_rocks > 0 and self.summary.rocks_mined >= self.config.max_rocks:
                 return None
 
-            # Ở chế độ AI Robot Hút Bụi, Zone Round-Robin Scheduler sẽ tự đổi map ngay khi đảo đủ 1 lượt các khu vàng.
-            # Vì vậy nâng ngưỡng watchdog ở Obby lên gấp 3 (tối thiểu 150s) để KHÔNG cắt ngang giữa đường khi robot đang xoay đều qua 4 khu!
             is_robot_mode = str(getattr(self.config, "nav_mode", "robot") or "robot") == "robot"
-            effective_switch_sec = (
-                max(zone_switch_sec * 3.0, 150.0)
-                if (is_robot_mode and self.current_zone == ZONE_OBBY)
-                else (max(zone_switch_sec, 60.0) if is_robot_mode else zone_switch_sec)
-            )
+            effective_switch_sec = self.config.get_effective_zone_switch_sec(self.current_zone)
             if (time.monotonic() - self._last_rock_ts) >= effective_switch_sec:
                 next_zone = ZONE_ZOMBIE if self.current_zone == ZONE_OBBY else ZONE_OBBY
                 if is_robot_mode:
@@ -1826,6 +2326,43 @@ class MiningWorkflow:
 
             frame = self._capture_bgr()
             if self._handle_mining_popups(frame):
+                no_hud_streak = 0
+                prev_no_hud_frame = None
+                continue
+
+            # Lá chắn popup toàn màn hình che kín cả icon Điện thoại lẫn nút búa (không bấm X / không chạm màn hình được) -> gửi ESC/Back!
+            if self._has_tpl("icon_phone"):
+                m_ph_chk, _ = self._find_clear_phone(frame)
+                if m_ph_chk is None and not self._has_hammer_icon(frame):
+                    if float(np.mean(frame)) >= 12.0 and not vision.is_download_screen(frame):
+                        if prev_no_hud_frame is not None and vision.compute_frame_diff(prev_no_hud_frame, frame) < 1.8:
+                            no_hud_streak += 1
+                        else:
+                            no_hud_streak = 1
+                        prev_no_hud_frame = frame
+                        if no_hud_streak >= 2:
+                            self._log(
+                                f"Đập đá [SEARCH_ROCK]: phát hiện popup tĩnh che kín toàn màn hình ({no_hud_streak} nhịp, không thấy HUD/X) -> gửi phím ESC/Back đóng lại!",
+                                level="warn",
+                            )
+                            self._back()
+                            self._wait(0.8)
+                            rot_steps = 0
+                            continue
+                else:
+                    no_hud_streak = 0
+                    prev_no_hud_frame = None
+
+            indoor_reason = self._is_lost_indoor_map(frame)
+            if indoor_reason is not None:
+                self._log(
+                    f"Phát hiện đi lạc khỏi Plaza ({indoor_reason}) -> dịch chuyển ngay về {ZONE_LABELS.get(self.current_zone)}!",
+                    level="warn",
+                )
+                self._gps_fail_streak = 0
+                self._state_teleport_zone(self.current_zone)
+                self._set_state(MiningState.SEARCH_ROCK)
+                rot_steps = 0
                 continue
 
             # Kiểm tra định kỳ mỗi 18s xem nhân vật còn cầm búa không -> nếu mất búa tự mở hàng chờ yêu thích cầm lại!
@@ -1948,11 +2485,14 @@ class MiningWorkflow:
         w: int,
         h: int,
         frame: Optional[np.ndarray] = None,
+        *,
+        preserve_near_pt: Optional[Tuple[int, int]] = None,
     ) -> List[vision.MatchResult]:
         """
         Lọc và xếp hạng ứng viên cục đá theo bộ lọc Pet bất biến ngoại hình:
         - Lớp 2 (Smart Nametag Pill Guard): bỏ qua tên cố định của chính nhân vật, lọc box nằm ngay dưới biển tên Pet
-          khi conf < 0.78 (giữ an toàn tuyệt đối cho đá thật conf >= 0.78 ngay cả khi Pet đứng sát bên!).
+          khi conf < 0.68 (giữ an toàn tuyệt đối cho đá thật conf >= 0.68 hoặc cục đá đã được khóa mục tiêu tin cậy từ xa
+          khi Pet bất ngờ chạy cắt ngang gần cục đá!).
         - Lớp 4 (Multi-Box Ranking): ưu tiên box không dưới biển tên Pet -> yolo_rock_hit -> conf cao -> gần trục nhân vật.
         """
         valid = [r for r in rocks if self._is_valid_mineable_rock(r, w, h)]
@@ -1966,7 +2506,15 @@ class MiningWorkflow:
             filtered: List[vision.MatchResult] = []
             for r in valid:
                 under_pet = vision.is_box_under_pet_nametag(r, pet_pills, h)
-                if under_pet and r.score < 0.78:
+                is_locked_same_rock = (
+                    preserve_near_pt is not None
+                    and r.score >= 0.45
+                    and math.hypot(r.x - preserve_near_pt[0], r.y - preserve_near_pt[1]) <= 130.0
+                )
+                # Model rock_v5 đã được train sạch Pet Hard Negative & is_box_under_pet_nametag đã siết đúng tâm
+                # (bỏ qua đá khổng lồ và đá đứng cạnh): chỉ lọc box nằm chính giữa dưới biển tên Pet khi conf < 0.68
+                # và KHÔNG phải cục đá thật đã khóa mục tiêu từ xa bị Pet chạy ngang che nhẹ!
+                if under_pet and r.score < 0.68 and not is_locked_same_rock:
                     continue
                 filtered.append(r)
             valid = filtered
@@ -1985,32 +2533,13 @@ class MiningWorkflow:
             )
         return valid
 
-    def _record_daily_limit_hit(self, reason: str) -> None:
-        """
-        Ghi nhận 1 lần dính giới hạn đập đá trong ngày ('Hôm nay không thể thu thập thêm gì ở đây nữa!'
-        hoặc đập vỡ đá mà không thu được / không hiện 'Bảo quản').
-        Đủ `max_daily_limit_hits` (mặc định 3) lần liên tiếp -> phát `_DailyLimitReached` dừng sạch!
-        """
-        limit = max(1, int(getattr(self.config, "max_daily_limit_hits", 3) or 3))
-        self._daily_limit_hits += 1
-        self.summary.daily_limit_hits = self._daily_limit_hits
-        self._emit_progress()
-        self._log(
-            f"Cảnh báo giới hạn đập đá trong ngày ({self._daily_limit_hits}/{limit}): {reason}",
-            level="warn",
-        )
-        if self._daily_limit_hits >= limit:
-            raise _DailyLimitReached(
-                f"Đã chạm giới hạn thu thập đá trong ngày {self._daily_limit_hits}/{limit} lần ({reason})"
-            )
-
     def _is_close_enough_to_mine(self, rock: vision.MatchResult, w: int, h: int) -> bool:
         """
         Xác nhận nhân vật đã đứng ĐỦ GẦN TRONG KHÔNG GIAN 3D mới cho phép phanh & kiểm tra trước khi đập:
-        1. Hỗ trợ cả đá thường lẫn Tảng đá khổng lồ (Mega Rock, h >= 145px cho phép lệch ngang rộng hơn
-           tới 16%w và foot_y tới 94%h).
-        2. Ưu tiên cao nhất — Model AI báo `yolo_rock_hit` với conf >= 0.55, kích thước đá gần thật
-           (w >= 48, h >= 46), nằm sát trục nhân vật và chân đá ở đúng tầm chân.
+        1. Hỗ trợ cả đá thường lẫn Tảng đá khổng lồ (Mega Rock, w >= 120 hoặc h >= 125 cho phép lệch ngang rộng hơn
+           tới 28%w và foot_y tới 99%h để không bị vuốt camera trôi mất đá ngay sát chân).
+        2. Ưu tiên cao nhất — Model AI báo `yolo_rock_hit` với conf >= 0.50, kích thước đá gần thật
+           (w >= 46, h >= 44), nằm sát trục nhân vật và chân đá ở đúng tầm chân.
         3. Nếu AI báo `yolo_rock_far` (hoặc HSV fallback): chỉ chấp nhận khi đá đủ to và chân đá sát tầm chân.
         """
         if not self._is_valid_mineable_rock(rock, w, h):
@@ -2019,33 +2548,33 @@ class MiningWorkflow:
         char_x = w * 0.50
         foot_y = rock.y + rock.h // 2
         dx = abs(rock.x - char_x)
-        is_mega = rock.w >= 130 or rock.h >= 145
+        is_mega = rock.w >= 120 or rock.h >= 125
 
         if rock.label == "yolo_rock_hit":
-            if rock.w < 48 or rock.h < 46:
+            if rock.w < 46 or rock.h < 44:
                 return False
-            max_dx = max(180, int(w * 0.19)) if is_mega else max(105, int(w * 0.12))
-            max_fy = int(h * 0.96) if is_mega else int(h * 0.89)
+            max_dx = max(250, int(w * 0.27)) if is_mega else max(120, int(w * 0.13))
+            max_fy = int(h * 0.995) if is_mega else int(h * 0.94)
             return (
-                rock.score >= 0.55
+                rock.score >= 0.50
                 and dx <= max_dx
-                and int(h * 0.64) <= foot_y <= max_fy
+                and int(h * 0.62) <= foot_y <= max_fy
             )
 
         # Chặn tuyệt đối đá xa tí hon bị kích hoạt nhầm theo chiều Y!
-        if rock.w < 54 or rock.h < 52:
+        if rock.w < 50 or rock.h < 48:
             return False
         # Tảng đá khổng lồ (Mega Rock) ở sát chân dù AI gán yolo_rock_far -> vẫn cho phép phanh đập!
-        if is_mega and rock.score >= 0.55 and dx <= max(180, int(w * 0.19)) and int(h * 0.64) <= foot_y <= int(h * 0.96):
+        if is_mega and rock.score >= 0.50 and dx <= max(265, int(w * 0.28)) and int(h * 0.62) <= foot_y <= int(h * 0.995):
             return True
-        # Đá siêu sát bên cạnh nhân vật (w >= 65, h >= 60, foot_y sát chân): cho phép lệch ngang tới 105px để quay mặt đập!
-        if rock.w >= 65 and rock.h >= 60 and dx <= max(105, int(w * 0.11)) and int(h * 0.68) <= foot_y <= int(h * 0.90):
+        # Đá siêu sát bên cạnh nhân vật (w >= 62, h >= 58, foot_y sát chân <= 90%h = 486px, chặn overshoot 505px!):
+        if rock.w >= 62 and rock.h >= 58 and dx <= max(125, int(w * 0.13)) and int(h * 0.66) <= foot_y <= int(h * 0.90):
             return True
-        if dx > max(64, int(w * 0.072)):
+        if dx > max(82, int(w * 0.09)):
             return False
-        if int(h * 0.72) <= foot_y <= int(h * 0.86):
+        if int(h * 0.70) <= foot_y <= int(h * 0.89):
             return True
-        if rock.h >= int(h * 0.22) and int(h * 0.66) <= foot_y <= int(h * 0.86):
+        if rock.h >= int(h * 0.22) and int(h * 0.65) <= foot_y <= int(h * 0.89):
             return True
         return False
 
@@ -2131,26 +2660,34 @@ class MiningWorkflow:
 
             if self._is_close_enough_to_mine(best, w, h):
                 # Nếu cục đá đã nằm ngay thẳng trước mặt (nhờ chạy thẳng 1 đường) -> KHÔNG cần nhích thêm tránh trượt lố!
+                # Riêng nếu đá lọt quá sau chân (overshoot, fy > char_foot_y + 42) -> tăng nhẹ lên 155ms để nhân vật kịp quay hẳn 180°!
                 moved_for_face = False
                 if dx > 48 or fy > char_foot_y + 28:
-                    face_ms = 75 if (dx <= 75 and fy <= char_foot_y + 40) else 100
+                    if fy > char_foot_y + 42:
+                        face_ms = 155
+                    elif dx <= 75 and fy <= char_foot_y + 40:
+                        face_ms = 75
+                    else:
+                        face_ms = 100
                     self._face_rock_360(best, w, h, duration_ms=face_ms)
                     self._wait(0.14)
                     moved_for_face = True
 
                 # XÁC NHẬN LẠI 1 FRAME SAU KHI DỪNG/QUAY MẶT: đá phải vẫn ở ngay gần nhân vật mới vung búa!
                 still_ref = self._capture_bgr_fast() if moved_for_face else fr
-                if best.score < 0.80:
-                    # Lớp 1 (Static-Rock Gate): giữ yên 0.22s đo độ tĩnh bên trong box (bắt Pet/vật sống kể cả mất bảng tên!)
+                static_gate_thr = 0.65 if best.label == "yolo_rock_hit" else 0.75
+                if best.score < static_gate_thr:
+                    # Lớp 1 (Static-Rock Gate): giữ yên 0.22s đo độ tĩnh LÕI BÊN TRONG box (bắt Pet/vật sống kể cả mất bảng tên!)
                     self._wait(0.22)
                 fr_confirm = self._capture_bgr_fast()
                 if self._handle_mining_popups(fr_confirm):
                     return None
                 confirm_rocks = self._filter_mineable_rocks(
-                    vision.find_mining_rocks(fr_confirm, conf_threshold=0.35),
+                    vision.find_mining_rocks(fr_confirm, conf_threshold=0.28),
                     w,
                     h,
                     frame=fr_confirm,
+                    preserve_near_pt=(best.x, best.y) if best.score >= 0.70 else None,
                 )
                 near_confirm = [
                     r for r in confirm_rocks
@@ -2158,10 +2695,42 @@ class MiningWorkflow:
                     or (
                         r.w >= 46
                         and r.h >= 44
-                        and abs(r.x - char_x) <= max(115, int(w * 0.13))
-                        and int(h * 0.64) <= (r.y + r.h // 2) <= int(h * 0.90)
+                        and abs(r.x - char_x) <= max(160, int(w * 0.17))
+                        and int(h * 0.62) <= (r.y + r.h // 2) <= int(h * 0.96)
                     )
                 ]
+                if not near_confirm and best.label == "yolo_rock_hit" and best.score >= 0.70:
+                    # Pet vừa bước chắn đúng trục camera sau khi quay mặt ->
+                    # liếc nhẹ camera +52px (~20°) vừa đủ vòng qua thân Pet mà không quăng cục đá sát chân ra mép màn hình!
+                    self._log(
+                        f"Đá {best.label} ({best.score:.2f}) sát chân bị che sau khi quay mặt -> liếc nhẹ camera +52px né thân Pet!",
+                        level="info",
+                    )
+                    self._rotate_camera(delta_x=52, duration_ms=160, y_ratio=0.13)
+                    self._wait(0.15)
+                    fr_peek = self._capture_bgr_fast()
+                    if self._handle_mining_popups(fr_peek):
+                        return None
+                    peek_rocks = self._filter_mineable_rocks(
+                        vision.find_mining_rocks(fr_peek, conf_threshold=0.28),
+                        w,
+                        h,
+                        frame=fr_peek,
+                        preserve_near_pt=(best.x, best.y),
+                    )
+                    near_confirm = [
+                        r for r in peek_rocks
+                        if self._is_close_enough_to_mine(r, w, h)
+                        or (
+                            r.w >= 46
+                            and r.h >= 44
+                            and abs(r.x - char_x) <= max(190, int(w * 0.20))
+                            and int(h * 0.60) <= (r.y + r.h // 2) <= int(h * 0.98)
+                        )
+                    ]
+                    if near_confirm:
+                        fr_confirm = fr_peek
+                        still_ref = fr_peek
                 if not near_confirm:
                     # Active Learning: đá vừa sát trước mặt nhưng quay mặt xong bị mất dấu ->
                     # chỉ ghi pet_occluded khi conf ban đầu đủ tin cậy (>= 0.62) để tránh nhiễm ảnh Pet giả!
@@ -2186,14 +2755,23 @@ class MiningWorkflow:
                     return None
 
                 final_rock = near_confirm[0]
-                # Kiểm tra Lớp 1 (Static-Rock Gate) cho nhóm box nghi ngờ (conf < 0.80):
-                # Đá thật đứng yên tuyệt đối (mov_pct ~ 0%), còn mọi loài Pet đều có animation thở/nhún/trượt quán tính (>= 12%)!
-                if final_rock.score < 0.80:
+                # Kiểm tra Lớp 1 (Static-Rock Gate) cho nhóm box nghi ngờ:
+                # Chỉ hủy khi CẢ toàn box LẪN LÕI GIỮA 50% biến động mạnh (core_mov_pct >= 22%),
+                # tránh giết oan đá thật khi đuôi/đầu Pet vẫy lấn vào 15..20% mép ngoài của box!
+                final_gate_thr = 0.65 if final_rock.label == "yolo_rock_hit" else 0.75
+                if final_rock.score < final_gate_thr:
                     motion = vision.measure_box_motion(still_ref, fr_confirm, final_rock)
-                    if motion["bg_med"] <= 2.5 and motion["mov_pct"] >= 12.0 and motion["roi_mean"] >= 5.5:
+                    core_mov = float(motion.get("core_mov_pct", motion["mov_pct"]))
+                    if (
+                        motion["bg_med"] <= 2.5
+                        and motion["mov_pct"] >= 26.0
+                        and core_mov >= 22.0
+                        and motion["roi_mean"] >= 9.0
+                    ):
                         self._log(
                             f"Lọc Pet/vật sống (Static-Rock Gate): nền tĩnh (bg={motion['bg_med']:.1f}) nhưng box "
-                            f"({final_rock.x}, {final_rock.y}, conf={final_rock.score:.2f}) biến động {motion['mov_pct']:.0f}% -> hủy đập!",
+                            f"({final_rock.x}, {final_rock.y}, conf={final_rock.score:.2f}) biến động {motion['mov_pct']:.0f}% "
+                            f"(lõi {core_mov:.0f}%) -> hủy đập!",
                             level="warn",
                         )
                         return None
@@ -2298,7 +2876,13 @@ class MiningWorkflow:
             and hasattr(self.adb, "touch_up")
         )
 
-        if not reached_close and use_realtime_touch and abs(rock.x - char_x) > 66:
+        init_fy = rock.y + rock.h // 2
+        near_bottom_feet = (
+            init_fy >= int(h * 0.80)
+            and abs(rock.x - char_x) <= 230
+            and (rock.w >= 65 or rock.h >= 60)
+        )
+        if not reached_close and use_realtime_touch and abs(rock.x - char_x) > 80 and not near_bottom_feet:
             centered = self._center_rock_on_screen(rock, w, h, max_steps=3)
             if centered is None:
                 self._consecutive_aborts += 1
@@ -2307,12 +2891,19 @@ class MiningWorkflow:
             rock = centered
             reached_close = self._is_close_enough_to_mine(rock, w, h)
 
-        # Pha 1B: Chạy THẲNG 1 đường tới chạm đá (Real-Time Visual Servoing + Contact Stop Detector)
+        # Pha 1B: Chạy THẲNG 1 đường tới chạm đá (Real-Time Visual Servoing + Contact Stop + Stairs/Obstacle Detour + Pet Peek)
         if not reached_close:
             best_dist = 9999.0
             last_improve_ts = time.monotonic()
             approach_deadline = time.monotonic() + 8.5
             lost_frames = 0
+            pet_peek_used = False
+            obstacle_detour_used = False
+            stall_ref_frame: Optional[np.ndarray] = None
+            stall_ref_ts: float = time.monotonic()
+            locked_high_conf: bool = (
+                rock.label in ("yolo_rock_far", "yolo_rock_hit") and float(rock.score) >= 0.72
+            )
             contact_stall_frames = 0
             prev_rock_pt: Optional[Tuple[int, int]] = None
             holding = False
@@ -2338,13 +2929,20 @@ class MiningWorkflow:
                         return
 
                     # Hạ nhẹ ngưỡng bám conf=0.25 trong lúc đã khóa mục tiêu nhưng vẫn lọc bỏ đá trang trí khổng lồ & Pet!
-                    rocks = self._filter_mineable_rocks(vision.find_mining_rocks(frame, conf_threshold=0.25), w, h, frame=frame)
+                    # Nếu ban đầu đã khóa cục đá thật conf >= 0.72 -> không xóa nhầm cục đá đó chỉ vì Pet vừa chạy ngang qua!
+                    rocks = self._filter_mineable_rocks(
+                        vision.find_mining_rocks(frame, conf_threshold=0.25),
+                        w,
+                        h,
+                        frame=frame,
+                        preserve_near_pt=(rock.x, rock.y) if locked_high_conf else None,
+                    )
                     if not rocks:
                         lost_frames += 1
-                        # Nếu đá đang nằm ngay sau đầu nhân vật ở trục giữa (415..545px) -> cho phép chạy thẳng thêm 8 frame (~0.8s)
+                        # Nếu đá đang nằm ngay sau đầu nhân vật / thân Pet ở trục giữa -> cho phép chạy thêm vài nhịp
                         # để nhân vật bước qua góc che và cục đá trồi ra to rõ trước mặt!
-                        in_head_shadow = (w * 0.42) <= rock.x <= (w * 0.58) and rock.y <= int(h * 0.65)
-                        in_pet_corridor = (w * 0.28) <= rock.x <= (w * 0.72) and rock.y <= int(h * 0.86)
+                        in_head_shadow = (w * 0.40) <= rock.x <= (w * 0.60) and rock.y <= int(h * 0.68)
+                        in_pet_corridor = (w * 0.28) <= rock.x <= (w * 0.72) and rock.y <= int(h * 0.88)
                         if (
                             lost_frames == 1
                             and self._occluded_approach_snapshot is None
@@ -2353,45 +2951,83 @@ class MiningWorkflow:
                         ):
                             occ_cat = "zombie_fence" if self.current_zone == ZONE_ZOMBIE else "pet_occluded"
                             self._occluded_approach_snapshot = (frame.copy(), rock, occ_cat)
-                        max_lost = 9 if in_head_shadow else 3
+                        max_lost = 9 if in_head_shadow else (5 if in_pet_corridor else 3)
                         if lost_frames >= max_lost:
                             last_fy = rock.y + rock.h // 2
-                            # CHẶN LỖI OVERSHOOT (foot_y=505 trôi ra sau lưng!): chỉ coi là sát chân nếu foot_y <= 84%h (454px)!
+                            is_mega_lost = rock.w >= 110 or rock.h >= 120
                             was_right_at_feet = (
-                                (rock.label == "yolo_rock_hit" and last_fy <= int(h * 0.86))
-                                or (int(h * 0.62) <= last_fy <= int(h * 0.84) and abs(rock.x - char_x) <= 78)
+                                (rock.label == "yolo_rock_hit" and last_fy <= int(h * 0.96))
+                                or (is_mega_lost and int(h * 0.60) <= last_fy <= int(h * 0.99))
+                                or (int(h * 0.62) <= last_fy <= int(h * 0.90) and abs(rock.x - char_x) <= 105)
                             )
                             if was_right_at_feet:
                                 reached_close = True
-                            else:
-                                # Active Learning: phân loại rõ mất dấu do hàng rào khu Zombie / pet che vùng nhân vật / mất dấu thường
-                                is_ai_rock = rock.label in ("yolo_rock_far", "yolo_rock_hit")
-                                cls_r = 1 if rock.label == "yolo_rock_hit" else 0
-                                if self.current_zone == ZONE_ZOMBIE:
-                                    lost_cat = "zombie_fence"
-                                    lost_boxes = [(cls_r, rock.x, rock.y, rock.w, rock.h)] if is_ai_rock else []
-                                    lost_note = f"Mất dấu sau hàng rào/vật cản khu Zombie (last foot_y={last_fy}, {rock.label})"
-                                elif in_pet_corridor and is_ai_rock:
-                                    lost_cat = "pet_occluded"
-                                    lost_boxes = [(cls_r, rock.x, rock.y, rock.w, rock.h)]
-                                    lost_note = f"Mất dấu vùng nhân vật/pet khi bám đá (last foot_y={last_fy}, {rock.label})"
-                                else:
-                                    lost_cat = "approach_lost"
-                                    lost_boxes = []
-                                    lost_note = f"Mất dấu khi bám đá (last foot_y={last_fy}, {rock.label})"
-                                self._collector.record(
-                                    frame,
-                                    category=lost_cat,
-                                    serial=self.serial,
-                                    zone=self.current_zone,
-                                    boxes=lost_boxes,
-                                    score=rock.score,
-                                    note=lost_note,
-                                )
+                                break
+                            # Pet-Occlusion Camera Peek: khi Pet cao đứng chắn giữa camera & cục đá,
+                            # nhả joystick rồi liếc camera ±90px (~30°) nhìn vòng qua thân Pet trước khi bỏ cuộc!
+                            if in_pet_corridor and not pet_peek_used and use_realtime_touch:
+                                pet_peek_used = True
+                                if holding:
+                                    try:
+                                        self.adb.touch_up(self.serial, last_tx, last_ty)
+                                    except Exception:
+                                        pass
+                                    holding = False
+                                peek_dx = 90 if rock.x >= char_x else -90
                                 self._log(
-                                    f"Mất dấu / chạy trớ cục đá (cuối cùng foot_y={last_fy}, {rock.label}) -> phanh bỏ qua!",
+                                    f"Đá bị khuất vùng thân Pet (last foot_y={last_fy}) -> liếc camera {peek_dx:+d}px nhìn vòng qua Pet!",
                                     level="info",
                                 )
+                                self._rotate_camera(delta_x=peek_dx, duration_ms=180, y_ratio=0.13)
+                                self._wait(0.15)
+                                fr_peek = self._capture_bgr_fast()
+                                peek_rocks = self._filter_mineable_rocks(
+                                    vision.find_mining_rocks(fr_peek, conf_threshold=0.25),
+                                    w,
+                                    h,
+                                    frame=fr_peek,
+                                )
+                                if peek_rocks:
+                                    rock = min(peek_rocks, key=lambda r: abs(r.x - char_x))
+                                    lost_frames = 0
+                                    if self._is_close_enough_to_mine(rock, w, h):
+                                        reached_close = True
+                                        break
+                                    last_tx, last_ty = self._realtime_steer_target(rock, w, h, jx, jy)
+                                    self.adb.touch_down(self.serial, jx, jy)
+                                    holding = True
+                                    self.adb.touch_move(self.serial, last_tx, last_ty)
+                                    last_improve_ts = time.monotonic()
+                                    continue
+
+                            # Active Learning: phân loại rõ mất dấu do hàng rào khu Zombie / pet che vùng nhân vật / mất dấu thường
+                            is_ai_rock = rock.label in ("yolo_rock_far", "yolo_rock_hit")
+                            cls_r = 1 if rock.label == "yolo_rock_hit" else 0
+                            if self.current_zone == ZONE_ZOMBIE:
+                                lost_cat = "zombie_fence"
+                                lost_boxes = [(cls_r, rock.x, rock.y, rock.w, rock.h)] if is_ai_rock else []
+                                lost_note = f"Mất dấu sau hàng rào/vật cản khu Zombie (last foot_y={last_fy}, {rock.label})"
+                            elif in_pet_corridor and is_ai_rock:
+                                lost_cat = "pet_occluded"
+                                lost_boxes = [(cls_r, rock.x, rock.y, rock.w, rock.h)]
+                                lost_note = f"Mất dấu vùng nhân vật/pet khi bám đá (last foot_y={last_fy}, {rock.label})"
+                            else:
+                                lost_cat = "approach_lost"
+                                lost_boxes = []
+                                lost_note = f"Mất dấu khi bám đá (last foot_y={last_fy}, {rock.label})"
+                            self._collector.record(
+                                frame,
+                                category=lost_cat,
+                                serial=self.serial,
+                                zone=self.current_zone,
+                                boxes=lost_boxes,
+                                score=rock.score,
+                                note=lost_note,
+                            )
+                            self._log(
+                                f"Mất dấu / chạy trớ cục đá (cuối cùng foot_y={last_fy}, {rock.label}) -> phanh bỏ qua!",
+                                level="info",
+                            )
                             break
                         continue
                     lost_frames = 0
@@ -2425,15 +3061,15 @@ class MiningWorkflow:
                     foot_y = rock.y + rock.h // 2
                     dist = math.hypot(rock.x - char_x, max(0.0, char_foot_y - foot_y))
 
-                    # Contact Stop Detector: đang chạy thẳng vào đá ở ngay giữa màn hình -> đá đứng yên vì nhân vật đã CHẠM CỨNG vào đá!
-                    is_mega_track = rock.w >= 130 or rock.h >= 145
+                    # Contact Stop Detector: đang chạy thẳng vào đá -> đá đứng yên vì nhân vật đã CHẠM CỨNG vào đá!
+                    is_mega_track = rock.w >= 120 or rock.h >= 125
                     if (
-                        abs(rock.x - char_x) <= (140 if is_mega_track else 78)
-                        and rock.w >= 48
-                        and rock.h >= 46
-                        and int(h * 0.62) <= foot_y <= int(h * 0.96 if is_mega_track else h * 0.89)
+                        abs(rock.x - char_x) <= (170 if is_mega_track else 110)
+                        and rock.w >= 46
+                        and rock.h >= 44
+                        and int(h * 0.62) <= foot_y <= int(h * 0.98 if is_mega_track else h * 0.94)
                         and prev_rock_pt is not None
-                        and math.hypot(rock.x - prev_rock_pt[0], rock.y - prev_rock_pt[1]) <= 8.0
+                        and math.hypot(rock.x - prev_rock_pt[0], rock.y - prev_rock_pt[1]) <= 14.0
                     ):
                         contact_stall_frames += 1
                         if contact_stall_frames >= 3:
@@ -2450,23 +3086,113 @@ class MiningWorkflow:
                     if dist < best_dist - 6.0:
                         best_dist = dist
                         last_improve_ts = time.monotonic()
-                    elif (time.monotonic() - last_improve_ts) >= 2.4:
-                        if self.current_zone == ZONE_ZOMBIE and rock.label in ("yolo_rock_far", "yolo_rock_hit"):
-                            cls_r = 1 if rock.label == "yolo_rock_hit" else 0
-                            self._collector.record(
-                                frame,
-                                category="zombie_fence",
-                                serial=self.serial,
-                                zone=self.current_zone,
-                                boxes=[(cls_r, rock.x, rock.y, rock.w, rock.h)],
-                                score=rock.score,
-                                note=f"Kẹt hàng rào 2.4s tại khu Zombie (foot_y={foot_y}, {rock.label} {rock.score:.2f})",
+                        stall_ref_frame = frame
+                        stall_ref_ts = last_improve_ts
+                    else:
+                        now_ap = time.monotonic()
+                        frame_stalled = False
+                        if stall_ref_frame is None:
+                            stall_ref_frame = frame
+                            stall_ref_ts = now_ap
+                        elif (now_ap - stall_ref_ts) >= 1.0:
+                            if vision.compute_frame_diff(stall_ref_frame, frame) < 2.2:
+                                frame_stalled = True
+                            stall_ref_frame = frame
+                            stall_ref_ts = now_ap
+
+                        # Chủ động LÁCH CẦU THANG / VẬT CẢN khi đá ở phía bên kia cầu thang sân sau (còn xa foot_y < 62%h)
+                        # và nhân vật bị kẹt không tiến thêm được >= 1.25s (hoặc khung hình đứng yên >= 1.0s)!
+                        if (
+                            not obstacle_detour_used
+                            and use_realtime_touch
+                            and foot_y < int(h * 0.62)
+                            and ((now_ap - last_improve_ts) >= 1.25 or frame_stalled)
+                        ):
+                            obstacle_detour_used = True
+                            if holding:
+                                try:
+                                    self.adb.touch_up(self.serial, last_tx, last_ty)
+                                except Exception:
+                                    pass
+                                holding = False
+                            # Nếu đang ở sân sau Trường học (gần cầu thang cửa sau wx >= -94, -55 <= wy <= 55):
+                            # tính đúng hướng TÂY (-X, phía sân rộng thoáng) theo góc camera để KHÔNG lách vào tường/cửa trường!
+                            strafe_dx = -85
+                            if (
+                                self.current_zone == ZONE_OBBY
+                                and self._last_gps is not None
+                                and self._last_gps[0] >= -94
+                                and -55 <= self._last_gps[1] <= 55
+                            ):
+                                rel_west = _wrap_pi(math.pi - self._cam_heading_rad)
+                                strafe_dx = 85 if math.sin(rel_west) >= 0.0 else -85
+                            elif rock.x > char_x:
+                                strafe_dx = 85
+                            side_lbl = "PHẢI" if strafe_dx > 0 else "TRÁI"
+                            self._log(
+                                f"Vướng cầu thang/vật cản khi áp sát đá xa (foot_y={foot_y}) -> lùi 0.35s + lách rộng sang {side_lbl} vòng qua!",
+                                level="warn",
                             )
-                        self._log(
-                            f"Bám đá real-time 2.4s không tiến gần thêm (foot_y={foot_y}, {rock.label}) -> phanh bỏ qua!",
-                            level="warn",
-                        )
-                        break
+                            self._move_joystick(0, 85, duration_ms=350)
+                            self._move_joystick(strafe_dx, -15, duration_ms=850)
+                            self._move_joystick(0, -85, duration_ms=750)
+                            self._wait(0.14)
+                            fr_detour = self._capture_bgr_fast()
+                            det_rocks = self._filter_mineable_rocks(
+                                vision.find_mining_rocks(fr_detour, conf_threshold=0.25),
+                                w,
+                                h,
+                                frame=fr_detour,
+                                preserve_near_pt=(rock.x, rock.y) if locked_high_conf else None,
+                            )
+                            if det_rocks:
+                                rock = min(det_rocks, key=lambda r: abs(r.x - char_x))
+                                if self._is_close_enough_to_mine(rock, w, h):
+                                    reached_close = True
+                                    break
+                                best_dist = 9999.0
+                                last_improve_ts = time.monotonic()
+                                approach_deadline = max(approach_deadline, last_improve_ts + 4.5)
+                                stall_ref_frame = fr_detour
+                                stall_ref_ts = last_improve_ts
+                                last_tx, last_ty = self._realtime_steer_target(rock, w, h, jx, jy)
+                                self.adb.touch_down(self.serial, jx, jy)
+                                holding = True
+                                self.adb.touch_move(self.serial, last_tx, last_ty)
+                                continue
+                            break
+
+                        if (now_ap - last_improve_ts) >= 2.4:
+                            # Nếu đá đã nằm ngay sát chân (vd: chạm sườn đá hoặc bị Pet kẹt ngay trước đá ở foot_y >= 66%h)
+                            # -> chuyển thẳng sang quay mặt 360° & đập thay vì bỏ chạy quay vòng tròn!
+                            if (
+                                int(h * 0.66) <= foot_y <= int(h * 0.96)
+                                and abs(rock.x - char_x) <= 170
+                                and rock.w >= 46
+                                and rock.h >= 44
+                            ):
+                                self._log(
+                                    f"Chạm sát đá 2.4s tại ({rock.x}, foot_y={foot_y}, {rock.label}) -> phanh quay mặt đập ngay!",
+                                    level="ok",
+                                )
+                                reached_close = True
+                                break
+                            if self.current_zone == ZONE_ZOMBIE and rock.label in ("yolo_rock_far", "yolo_rock_hit"):
+                                cls_r = 1 if rock.label == "yolo_rock_hit" else 0
+                                self._collector.record(
+                                    frame,
+                                    category="zombie_fence",
+                                    serial=self.serial,
+                                    zone=self.current_zone,
+                                    boxes=[(cls_r, rock.x, rock.y, rock.w, rock.h)],
+                                    score=rock.score,
+                                    note=f"Kẹt hàng rào 2.4s tại khu Zombie (foot_y={foot_y}, {rock.label} {rock.score:.2f})",
+                                )
+                            self._log(
+                                f"Bám đá real-time 2.4s không tiến gần thêm (foot_y={foot_y}, {rock.label}) -> phanh bỏ qua!",
+                                level="warn",
+                            )
+                            break
 
                     if use_realtime_touch:
                         ntx, nty = self._realtime_steer_target(rock, w, h, jx, jy)
@@ -2530,7 +3256,6 @@ class MiningWorkflow:
         max_misses = max(1, int(self.config.max_miss_retries or 2))
         consecutive_misses = 0
         no_rock_checks = 0
-        seen_rock_while_swinging = False
         hits = 0
         # Chống đếm nhầm bong bóng đập hụt CŨ còn lưu ngắn trên đầu sau khi đã căn lại hướng
         miss_cooldown_until = 0.0
@@ -2561,12 +3286,6 @@ class MiningWorkflow:
                     continue
                 if pop == "exit_dismissed":
                     continue
-
-                # Kiểm tra TRƯỚC bong bóng đập hụt: thông báo 3 dòng chạm giới hạn thu thập đá trong ngày!
-                # ('Hôm nay không thể / thu thập thêm gì ở / đây nữa!')
-                if vision.has_mining_daily_limit_bubble(frame):
-                    self._record_daily_limit_hit("Xuất hiện thông báo 'Hôm nay không thể thu thập thêm gì ở đây nữa!'")
-                    return
 
                 if time.monotonic() >= miss_cooldown_until and vision.has_mining_miss_bubble(frame):
                     # Đừng vội quay lưng bỏ chạy ngay vì có thể nhận nhầm thông báo / tia lóe lúc vỡ đá /
@@ -2610,8 +3329,11 @@ class MiningWorkflow:
                     ]
 
                     if not near_rocks and hasattr(self.adb, "touch_down"):
+                        # Bong bóng đập hụt vừa hiện rồi mất box đá (thường do bong bóng che đỉnh bia mộ / vật thể giả) ->
+                        # vẫn cộng `_spot_fake_skips` để nếu lặp lại >=2 lần tại chỗ sẽ thoát ngay sang khu khác!
+                        self._spot_fake_skips += 1
                         self._log(
-                            "Sau khi chờ thông báo tắt không còn thấy cục đá gần chân nhân vật -> "
+                            f"Sau khi chờ thông báo tắt không còn thấy cục đá gần chân nhân vật (nghi vật giả #{self._spot_fake_skips}) -> "
                             "dừng đập tại chỗ (không chạy đi xa) để quét lại!",
                             level="warn",
                         )
@@ -2702,12 +3424,12 @@ class MiningWorkflow:
 
                     if hasattr(self.adb, "touch_down"):
                         miss_cooldown_until = time.monotonic() + 2.5
-                elif time.monotonic() >= miss_cooldown_until:
-                    consecutive_misses = 0
+                # Không reset `consecutive_misses` giữa chừng khi bong bóng tạm tắt giữa 2 nhịp đập (chỉ reset khi Sửa búa
+                # hoặc sang cục đá mới) để tránh kẹt lặp vô hạn trên bia mộ / vật thể trang trí!
 
-                # GIÁM SÁT HIỆN DIỆN ĐÁ KHI ĐANG ĐẬP (Active Rock Presence Guard + Nhận diện vỡ đá không rơi thưởng):
-                # Nếu cục đá biến mất (bị người khác đập trước / vừa vỡ / chạm giới hạn ngày không hiện 'Bảo quản') ->
-                # 3 nhịp trống liên tiếp thì chờ nhẹ 0.45s kiểm tra nốt popup 'Bảo quản' rồi DỪNG NGAY!
+                # GIÁM SÁT HIỆN DIỆN ĐÁ KHI ĐANG ĐẬP (Active Rock Presence Guard):
+                # Nếu cục đá biến mất (bị người khác đập trước / vừa vỡ) ->
+                # 3 nhịp trống liên tiếp thì chờ nhẹ 0.45s kiểm tra nốt popup 'Bảo quản' rồi chuyển sang tìm cục đá khác!
                 if hasattr(self.adb, "touch_down") and hits >= 2:
                     live_rocks = self._filter_mineable_rocks(
                         vision.find_mining_rocks(frame, conf_threshold=0.28), w, h, frame=frame
@@ -2718,7 +3440,6 @@ class MiningWorkflow:
                         for r in live_rocks
                     )
                     if still_near:
-                        seen_rock_while_swinging = True
                         no_rock_checks = 0
                     else:
                         no_rock_checks += 1
@@ -2726,14 +3447,6 @@ class MiningWorkflow:
                             self._wait(0.45)
                             fr_end = self._capture_bgr()
                             if self._handle_mining_popups(fr_end) == "store":
-                                return
-                            if vision.has_mining_daily_limit_bubble(fr_end):
-                                self._record_daily_limit_hit("Xuất hiện thông báo 'Hôm nay không thể thu thập thêm gì ở đây nữa!'")
-                                return
-                            if hits >= 4 and consecutive_misses == 0 and seen_rock_while_swinging:
-                                self._record_daily_limit_hit(
-                                    f"Đập vỡ đá ({hits} nhát) nhưng không thu được đá / không hiện 'Bảo quản'"
-                                )
                                 return
                             self._log(
                                 "Không còn thấy cục đá trước mặt sau 3 nhịp kiểm tra -> DỪNG ĐẬP ngay (chống đập vu vơ vào không khí)!",
@@ -2758,9 +3471,11 @@ class MiningWorkflow:
 
         goal_txt = f"{self.config.max_rocks} viên" if self.config.max_rocks > 0 else "liên tục tới khi Dừng"
         mode_txt = "AI Robot Hút Bụi (Tự học)" if self.config.nav_mode == "robot" else "Lộ trình cố định (Khu 5→6→4)"
+        obby_sw = int(self.config.get_effective_zone_switch_sec(ZONE_OBBY))
+        zombie_sw = int(self.config.get_effective_zone_switch_sec(ZONE_ZOMBIE))
         self._log(
             f"Chức năng B (Đập đá) bắt đầu tại {ZONE_LABELS.get(self.current_zone)} • Chế độ: {mode_txt} • "
-            f"Mục tiêu: {goal_txt} • Đổi khu sau {int(self.config.zone_switch_sec)}s không có đá.",
+            f"Mục tiêu: {goal_txt} • Đổi khu: Obby {obby_sw}s / Nhà Ma {zombie_sw}s.",
             level="ok",
         )
 
@@ -2768,6 +3483,7 @@ class MiningWorkflow:
             max_restarts = max(0, int(self.config.max_crash_restarts))
             crash_count = 0
             need_teleport = True
+            need_lobby_wait = False
             prev_rocks_mined = 0
             reboot_interval_sec = max(0.0, float(getattr(self.config, "auto_reboot_interval_min", 360.0) or 0.0)) * 60.0
             health_guard = RuntimeHealthGuard(
@@ -2814,29 +3530,81 @@ class MiningWorkflow:
                     )
                     prev_rocks_mined = self.summary.rocks_mined
 
+                lobby_wait_sec = max(120.0, float(getattr(self.config, "lobby_timeout_sec", 180.0) or 180.0))
+
                 if health_guard.check_and_prevent_oom():
-                    self._wait_lobby_ready_after_relaunch(timeout_sec=80.0)
-                    self._last_fg_check_ts = time.monotonic() + 5.0
-                    self._last_rock_ts = time.monotonic()
+                    need_lobby_wait = True
                     need_teleport = True
                     crash_count = 0
+                    self._last_rock_ts = time.monotonic()
                     continue
 
                 try:
-                    self._ensure_game_foreground(force_check=(crash_count > 0))
+                    if need_lobby_wait:
+                        self._wait_lobby_ready_after_relaunch(timeout_sec=lobby_wait_sec)
+                        self._last_fg_check_ts = time.monotonic() + 8.0
+                        self._last_rock_ts = time.monotonic()
+                        need_lobby_wait = False
+                        need_teleport = True
+                        crash_count = 0
+
+                    if self._ensure_game_foreground(force_check=(crash_count > 0)):
+                        self._wait_lobby_ready_after_relaunch(timeout_sec=lobby_wait_sec)
+                        self._last_fg_check_ts = time.monotonic() + 8.0
+                        self._last_rock_ts = time.monotonic()
+                        need_teleport = True
+                        crash_count = 0
+
                     if need_teleport:
                         self._state_teleport_zone(self.current_zone)
                         need_teleport = False
+                        crash_count = 0
 
                     rock = self._state_search_rock()
                     if rock is None:
                         continue
                     self._state_approach_and_mine(rock)
-                except (_StoppedByUser, _DailyLimitReached):
+                    crash_count = 0
+                except _StoppedByUser:
                     raise
+                except _NetworkReloadNeeded as exc:
+                    self._log(
+                        f"Đập đá: {exc} -> chuyển sang chờ tải lại Sảnh, cầm búa & tele lại {ZONE_LABELS.get(self.current_zone)}!",
+                        level="warn",
+                    )
+                    need_lobby_wait = True
+                    need_teleport = True
+                    crash_count = 0
+                    self._last_rock_ts = time.monotonic()
+                    continue
+                except _GameFrozen as exc:
+                    # Đã thử force-stop & mở lại game đủ lượt vẫn không vào được Sảnh ->
+                    # leo thang khởi động lại hẳn tab LDPlayer qua Watchdog để vào lại game bằng mọi giá!
+                    self._log(
+                        f"Đập đá: {exc} -> leo thang khởi động lại tab {self.serial} qua Watchdog để vào lại game!",
+                        level="warn",
+                    )
+                    if health_guard.try_recover_from_error("device offline"):
+                        need_lobby_wait = True
+                        need_teleport = True
+                        crash_count = 0
+                        self._last_rock_ts = time.monotonic()
+                        continue
+                    raise RuntimeError(str(exc))
                 except _GameCrashed:
                     crash_count += 1
                     if crash_count > max_restarts:
+                        # Trước khi chịu thua, thử leo thang reboot sạch tab LDPlayer 1 lần qua Watchdog!
+                        self._log(
+                            f"Đập đá: game bị văng quá {max_restarts + 1} lần liên tiếp -> leo thang reboot sạch tab {self.serial} qua Watchdog!",
+                            level="warn",
+                        )
+                        if health_guard.try_recover_from_error("device offline"):
+                            need_lobby_wait = True
+                            need_teleport = True
+                            crash_count = 0
+                            self._last_rock_ts = time.monotonic()
+                            continue
                         raise RuntimeError(f"Game bị văng quá {max_restarts + 1} lần liên tiếp khi Đập đá.")
                     pkg = self.config.game_package or "com.vng.playtogether"
                     self._log(
@@ -2846,32 +3614,18 @@ class MiningWorkflow:
                     if hasattr(self.adb, "launch_app"):
                         self.adb.launch_app(self.serial, pkg)
                     self._wait(8.0)
-                    self._wait_lobby_ready_after_relaunch(timeout_sec=80.0)
-                    self._last_fg_check_ts = time.monotonic() + 5.0
+                    need_lobby_wait = True
                     need_teleport = True
                 except Exception as exc:
                     err_txt = str(exc)
                     if is_adb_disconnect_error(err_txt) and health_guard.try_recover_from_error(err_txt):
-                        self._wait_lobby_ready_after_relaunch(timeout_sec=80.0)
-                        self._last_fg_check_ts = time.monotonic() + 5.0
-                        self._last_rock_ts = time.monotonic()
+                        need_lobby_wait = True
                         need_teleport = True
                         crash_count = 0
+                        self._last_rock_ts = time.monotonic()
                         continue
                     raise
 
-        except _DailyLimitReached as exc:
-            self.summary.status = "Xong"
-            self.summary.note = (
-                f"Đã dừng tự động: chạm giới hạn thu thập đá trong ngày ({self._daily_limit_hits} lần) • "
-                f"Tổng đập được {self.summary.rocks_mined} viên"
-            )
-            self._set_state(MiningState.COMPLETED)
-            self._emit_progress()
-            self._log(
-                f"Chức năng B (Đập đá) tự động dừng sạch do hết lượt thu thập trong ngày: {exc} ({self.summary.note})",
-                level="warn",
-            )
         except _StoppedByUser:
             self.summary.status = "Đã dừng"
             self.summary.note = f"Đã đập {self.summary.rocks_mined} viên (dừng thủ công)"

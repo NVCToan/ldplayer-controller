@@ -29,6 +29,7 @@ from workflows.harvest_flow import (
     HarvestState,
     HarvestWorkflow,
     load_accounts_csv,
+    load_failed_accounts_public,
 )
 
 
@@ -918,17 +919,23 @@ class TestHarvestFSM(unittest.TestCase):
             self.assertGreaterEqual(nudges[0], 1)
             self.assertEqual(h_cnt, 1)
 
-    def test_failed_logout_never_cascades_to_remaining_accounts(self) -> None:
-        """Khi acc #1 không thể đăng xuất về màn Login -> DỪNG vòng lặp CSV an toàn, KHÔNG chạy sang acc #2/#3 gây lỗi hàng loạt!"""
+    def test_failed_account_logged_and_continues_to_remaining_accounts(self) -> None:
+        """Khi acc #1 bị lỗi & không thể đăng xuất -> xóa data game (pm clear) tải về Login, ghi failed_accounts.csv và TIẾP TỤC chạy acc #2/#3!"""
         with tempfile.TemporaryDirectory() as tmp:
             tpl_dir = os.path.join(tmp, "templates")
             os.makedirs(tpl_dir)
             icons = self._build_templates(tpl_dir)
 
-            # Giả lập màn hình kẹt trong nhà không còn icon_phone (không đăng xuất được)
-            class _StuckNoLogoutADB:
+            # Giả lập acc #1 kẹt màn hình xám (không đăng xuất được) -> sau khi bị clear_app_data & launch_app
+            # thì hiện lại màn hình Login sạch (btn_login_account) để sang acc #2/#3!
+            ops = {"stop": 0, "clear": 0, "launch": 0}
+            wiped = [False]
+
+            class _StuckThenWipeADB:
                 def screencap_png(self, serial: str) -> bytes:
                     c = np.full((540, 960, 3), 180, dtype=np.uint8)
+                    if wiped[0]:
+                        _paste(c, icons["btn_login_account"], 480, 360)
                     return _encode_png(c)
 
                 def tap(self, serial: str, x: int, y: int) -> None:
@@ -937,6 +944,17 @@ class TestHarvestFSM(unittest.TestCase):
                 def keyevent(self, serial: str, keycode: str) -> None:
                     pass
 
+                def force_stop_app(self, serial: str, pkg: str) -> None:
+                    ops["stop"] += 1
+
+                def clear_app_data(self, serial: str, pkg: str) -> None:
+                    ops["clear"] += 1
+                    wiped[0] = True
+
+                def launch_app(self, serial: str, pkg: str) -> None:
+                    ops["launch"] += 1
+
+            failed_csv = os.path.join(tmp, "failed.csv")
             cfg = HarvestConfig(
                 poll_interval_sec=0.01,
                 login_prompt_timeout_sec=0.05,
@@ -944,11 +962,11 @@ class TestHarvestFSM(unittest.TestCase):
                 logout_timeout_sec=0.05,
                 max_crash_restarts=0,
                 results_csv=os.path.join(tmp, "results.csv"),
-                failed_accounts_csv=os.path.join(tmp, "failed.csv"),
+                failed_accounts_csv=failed_csv,
                 templates_dir=tpl_dir,
             )
             wf = HarvestWorkflow(
-                adb=_StuckNoLogoutADB(),
+                adb=_StuckThenWipeADB(),
                 serial="emulator-5554",
                 config=cfg,
                 stop_event=threading.Event(),
@@ -960,13 +978,23 @@ class TestHarvestFSM(unittest.TestCase):
 
             accs = [
                 AccountRecord(index=1, username="stuck_acc_1", password="p1"),
-                AccountRecord(index=2, username="safe_acc_2", password="p2"),
-                AccountRecord(index=3, username="safe_acc_3", password="p3"),
+                AccountRecord(index=2, username="next_acc_2", password="p2"),
+                AccountRecord(index=3, username="next_acc_3", password="p3"),
             ]
             progs = wf.run(accs)
             self.assertEqual(progs[0].status, "Lỗi")
-            self.assertEqual(progs[1].status, "Chờ")  # KHÔNG bị chạy nhầm / lỗi dây chuyền!
-            self.assertEqual(progs[2].status, "Chờ")
+            # Đã tự động xóa data game (pm clear) & mở lại về màn Login + bật cờ vượt cắt cảnh!
+            self.assertGreaterEqual(ops["stop"], 1)
+            self.assertGreaterEqual(ops["clear"], 1)
+            self.assertGreaterEqual(ops["launch"], 1)
+            self.assertTrue(wf._intro_expected)
+            # KHÔNG dừng chương trình: acc #2 và #3 vẫn được chạy tiếp!
+            self.assertNotEqual(progs[1].status, "Chờ")
+            self.assertNotEqual(progs[2].status, "Chờ")
+            # Acc lỗi phải được ghi đầy đủ vào failed_accounts.csv để chạy lại sau
+            failed_rows = load_failed_accounts_public(failed_csv)
+            failed_users = [r["username"] for r in failed_rows]
+            self.assertIn("stuck_acc_1", failed_users)
 
 
 class FakeCheckinADBClient:

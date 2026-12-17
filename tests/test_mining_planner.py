@@ -36,17 +36,19 @@ class TestRobotCoveragePlanner(unittest.TestCase):
         self.assertEqual(snap["version"], MAP_VERSION)
         self.assertEqual(snap["cell_size"], CELL_SIZE)
         self.assertEqual(len(snap["zones"][ZONE_OBBY]["yellow_zones"]), 4)
-        self.assertEqual(len(snap["zones"][ZONE_OBBY]["red_zones"]), 5)
+        self.assertEqual(len(snap["zones"][ZONE_OBBY]["red_zones"]), 6)
         self.assertEqual(len(snap["zones"][ZONE_ZOMBIE]["yellow_zones"]), 1)
         self.assertEqual(len(snap["zones"][ZONE_ZOMBIE]["red_zones"]), 1)
 
-        # 5 Khu Đỏ cấm ở Obby PHẢI bị khóa cứng
+        # 6 Khu Đỏ cấm ở Obby (bao gồm R6 cầu thang sau trường) PHẢI bị khóa cứng
         obby_red_samples = [
             (-60, -300),  # Red 1: Cổng
             (-80, -200),  # Red 2: Khán đài
             (0, -160),    # Red 3: Sân nhỏ trước khán đài
             (0, 0),       # Red 4: Trường
             (-40, 160),   # Red 5: Khí cầu
+            (-80, 0),     # Red 6: Cầu thang sau trường (cửa sau)
+            (-80, -20),   # Red 6: Đầu trên cầu thang sau trường
         ]
         for wx, wy in obby_red_samples:
             gx, gy = world_to_cell(wx, wy)
@@ -83,8 +85,19 @@ class TestRobotCoveragePlanner(unittest.TestCase):
         # Kiểm tra cột đi an toàn vẫn mở thông 100%
         self.assertFalse(self.planner.is_blocked(ZONE_OBBY, *world_to_cell(20, -340)))
         self.assertFalse(self.planner.is_blocked(ZONE_OBBY, *world_to_cell(-100, -280)))
-        self.assertEqual(len(self.planner.walkable_cells(ZONE_OBBY)), 90)
+        self.assertEqual(len(self.planner.walkable_cells(ZONE_OBBY)), 88)
         self.assertEqual(len(self.planner.walkable_cells(ZONE_ZOMBIE)), 18)
+
+        # Kiểm tra A* từ chân cầu thang sân sau (-80, 20) lên (-80, -60) PHẢI vòng qua cột thoáng Tây (wx=-100), không đâm cầu thang!
+        _, prev_stairs = self.planner._dijkstra_from(ZONE_OBBY, world_to_cell(-80, 20))
+        st_cur = world_to_cell(-80, -60)
+        stairs_path = []
+        while st_cur in prev_stairs:
+            stairs_path.append(st_cur)
+            st_cur = prev_stairs[st_cur]
+        self.assertNotIn(world_to_cell(-80, 0), stairs_path)
+        self.assertNotIn(world_to_cell(-80, -20), stairs_path)
+        self.assertIn(world_to_cell(-100, 0), stairs_path)
 
         # Kiểm tra Soft Wall Clearance: đi dọc Khu 1 từ (0,-420) xuống (0,-220) ưu tiên bám giữa (wx=0)
         dist_map, prev_map = self.planner._dijkstra_from(ZONE_OBBY, world_to_cell(0, -420))
@@ -147,6 +160,19 @@ class TestRobotCoveragePlanner(unittest.TestCase):
         pass2 = run_one_full_pass(0, -340, now_ts=1400.0)
         self.assertEqual(pass2, [1, 3, 4, 2], f"Lượt 2 phải đảo chiều 1->3->4->2, nhận: {pass2}")
 
+    def test_completed_subzones_do_not_reopen_mid_pass_before_school_back_finishes(self):
+        """Nếu Khu 1..3 đã DONE mà thời gian trôi quá respawn_sec trong khi Khu 4 (Sau trường) chưa xong -> KHÔNG được mở lại Khu 1 giữa chừng!"""
+        self.planner.mark_subzone_done(ZONE_OBBY, 1, now_ts=100.0)
+        self.planner.mark_subzone_done(ZONE_OBBY, 2, now_ts=200.0)
+        self.planner.mark_subzone_done(ZONE_OBBY, 3, now_ts=300.0)
+        # Quá respawn_sec=420s so với Khu 1 (600 - 100 = 500s) nhưng Khu 4 chưa DONE -> phải tiếp tục chọn Khu 4!
+        plan = self.planner.choose_next_target(ZONE_OBBY, -100, -100, respawn_sec=420.0, now_ts=600.0)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["subzone_id"], 4, "Phải hoàn tất Khu 4 (Sau trường) trước khi mở lại Khu 1!")
+        # Sau khi Khu 4 DONE -> đủ 1 lượt -> trả None để chuyển ngay sang Zombie Virus!
+        self.planner.mark_subzone_done(ZONE_OBBY, 4, now_ts=650.0)
+        self.assertIsNone(self.planner.choose_next_target(ZONE_OBBY, -100, 0, respawn_sec=420.0, now_ts=660.0))
+
     def test_empty_sweep_fast_advances_subzone(self):
         """Quét 2 lượt liên tiếp không thấy đá trong Khu 1 -> chốt DONE Khu 1 & nhảy thẳng sang Khu 2!"""
         now = 500.0
@@ -206,11 +232,16 @@ class TestRobotCoveragePlanner(unittest.TestCase):
         wf._planner = self.planner
         wf.current_zone = ZONE_ZOMBIE
 
-        # Geofence Obby cho phép Khu 1 & Khu 2 (-440), nhưng chặn lố rìa trước (wx > 48), rãnh núi Tây (<-130) & Trường/Khí cầu
+        # Geofence Obby cho phép Khu 1 & Khu 2 (-440), dải cỏ Khu 4 Sau trường (-157, 6) & (-154, -90),
+        # nhưng chặn lố rìa trước (wx > 48), vách núi trên (<-130 ở wy=-300), hành lang cạnh Trường & Khí cầu
         self.assertFalse(wf._is_out_of_obby_red_walls(0, -440))
         self.assertFalse(wf._is_out_of_obby_red_walls(-100, -440))
+        self.assertFalse(wf._is_out_of_obby_red_walls(-157, 6))
+        self.assertFalse(wf._is_out_of_obby_red_walls(-154, -90))
+        self.assertFalse(wf._is_out_of_obby_red_walls(-39, -461))
         self.assertTrue(wf._is_out_of_obby_red_walls(50, -300))
         self.assertTrue(wf._is_out_of_obby_red_walls(-145, -300))
+        self.assertTrue(wf._is_out_of_obby_red_walls(-195, 0))
         self.assertTrue(wf._is_out_of_obby_red_walls(-45, 100))
         self.assertTrue(wf._is_out_of_obby_red_walls(-39, 174))
 

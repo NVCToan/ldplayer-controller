@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlparse
 
 from adb_client import ADBClient, find_adb_executable, get_windows_memory_percent
 import blackbox
+import disk_cleaner
 import mining_planner
 import vision
 from workflows.checkin_flow import (
@@ -66,6 +67,13 @@ from workflows.mining_flow import (
     MiningState,
     MiningSummary,
     MiningWorkflow,
+)
+from workflows.fishing_flow import (
+    DEFAULT_ALLOWED_SHADOWS,
+    FishingConfig,
+    FishingState,
+    FishingSummary,
+    FishingWorkflow,
 )
 
 
@@ -204,16 +212,15 @@ def _default_features() -> Dict[str, FeatureConfig]:
         "C": FeatureConfig(
             id="C",
             code="C",
-            name="Chức năng C — Gửi phím Android định kỳ",
-            description="Gửi sự kiện phím cứng Android nền (Back / Space / Enter) theo chu kỳ.",
-            icon="keyboard",
-            param_label="Chu kỳ:",
-            param_unit="giây",
-            param_value=10,
-            action_type="key",
-            tap_x=480,
-            tap_y=270,
-            keycode="KEYCODE_BACK",
+            name="Chức năng C — Tự động Câu cá (AI Lọc bóng 5 Map)",
+            description="Tự rút cần (#1–8), quăng cần, lọc 21 bóng cá bằng 5 model ONNX, canh chấm than '!' kéo cá, tự sửa cần & dọn popup 24/7.",
+            icon="phishing",
+            param_label="Vị trí cần:",
+            param_unit="ô",
+            param_value=2,
+            action_type="fsm_fishing",
+            tap_x=763,
+            tap_y=336,
         ),
         "D": FeatureConfig(
             id="D",
@@ -242,11 +249,14 @@ class TabSession:
     harvest_cfg: HarvestConfig = field(default_factory=HarvestConfig)
     checkin_cfg: CheckinConfig = field(default_factory=CheckinConfig)
     mining_cfg: MiningConfig = field(default_factory=MiningConfig)
+    fishing_cfg: FishingConfig = field(default_factory=FishingConfig)
     fsm_state: str = HarvestState.IDLE.value
     checkin_state: str = CheckinState.IDLE.value
     checkin_summary: Dict = field(default_factory=lambda: CheckinSummary().to_dict())
     mining_state: str = MiningState.IDLE.value
     mining_summary: Dict = field(default_factory=lambda: MiningSummary().to_dict())
+    fishing_state: str = FishingState.IDLE.value
+    fishing_summary: Dict = field(default_factory=lambda: FishingSummary().to_dict())
     current_acc_idx: int = 0
     total_acc: int = 0
     current_username: str = ""
@@ -268,7 +278,7 @@ class ControllerEngine:
     def __init__(self, auto_scan: bool = True) -> None:
         _ensure_dirs_and_files()
         self.lock = threading.Lock()
-        self.adb_path: str = find_adb_executable() or ""
+        self.adb_path: str = find_adb_executable(extra_roots=[APP_ROOT]) or ""
         self._adb_client_inst: Optional[ADBClient] = None
         self._adb_client_path: str = ""
         self.devices: List[Dict] = []
@@ -288,9 +298,16 @@ class ControllerEngine:
         self.default_mining_cfg: MiningConfig = MiningConfig(
             templates_dir=TEMPLATES_DIR,
         )
+        self.default_fishing_cfg: FishingConfig = FishingConfig(
+            templates_dir=TEMPLATES_DIR,
+            models_dir=os.path.join(APP_ROOT, "models", "fishing"),
+        )
         self.default_feature_overrides: Dict[str, Dict] = {}
         self.tab_csv_map: Dict[str, Dict[str, str]] = {}
         self._rebooting_serials: set = set()
+        self._disk_watchdog_stop = threading.Event()
+        self.disk_guard = disk_cleaner.get_shared_disk_guard()
+        self.disk_guard._log_fn = lambda msg, lvl="info": self.add_log(msg, serial="system", level=lvl)
 
         self._load_config_json()
         # Tạo sẵn phiên mặc định để UI luôn hiển thị đẹp ngay cả khi chưa cắm LDPlayer
@@ -300,6 +317,8 @@ class ControllerEngine:
             f"Hệ thống sẵn sàng (APP_ROOT: {os.path.basename(APP_ROOT)}). Chuẩn khuyến nghị: LDPlayer 960×540 DPI 160.",
             level="info",
         )
+        # Luồng giám sát ổ C nền dùng chung cho toàn bộ ứng dụng (Điểm danh, A, B, C, D & khi rảnh)
+        threading.Thread(target=self._disk_watchdog_loop, daemon=True, name="disk-watchdog").start()
         if auto_scan:
             self.scan_devices()
 
@@ -313,7 +332,15 @@ class ControllerEngine:
             with open(CONFIG_JSON_PATH, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw.get("adb_path"), str) and raw["adb_path"].strip():
-                self.adb_path = raw["adb_path"].strip()
+                saved_adb = raw["adb_path"].strip()
+                if os.path.isdir(saved_adb) and os.path.isfile(os.path.join(saved_adb, "adb.exe")):
+                    saved_adb = os.path.join(saved_adb, "adb.exe")
+                if os.path.isfile(saved_adb):
+                    self.adb_path = saved_adb
+                else:
+                    detected = find_adb_executable(extra_roots=[APP_ROOT])
+                    if detected:
+                        self.adb_path = detected
             h_raw = raw.get("harvest_config")
             if isinstance(h_raw, dict):
                 self._apply_harvest_dict(self.default_harvest_cfg, h_raw)
@@ -323,6 +350,9 @@ class ControllerEngine:
             m_raw = raw.get("mining_config")
             if isinstance(m_raw, dict):
                 self._apply_mining_dict(self.default_mining_cfg, m_raw)
+            fish_raw = raw.get("fishing_config")
+            if isinstance(fish_raw, dict):
+                self._apply_fishing_dict(self.default_fishing_cfg, fish_raw)
             f_raw = raw.get("features")
             if isinstance(f_raw, dict):
                 self.default_feature_overrides = f_raw
@@ -336,6 +366,17 @@ class ControllerEngine:
                         if fname:
                             cleaned_map[ser] = {"file": fname, "label": lbl}
                 self.tab_csv_map = cleaned_map
+            disk_raw = raw.get("disk_guard")
+            if isinstance(disk_raw, dict):
+                if "enabled" in disk_raw:
+                    self.disk_guard.enabled = bool(disk_raw["enabled"])
+                if "red_threshold_percent" in disk_raw:
+                    try:
+                        self.disk_guard.red_threshold_percent = max(
+                            2.0, min(30.0, float(disk_raw["red_threshold_percent"]))
+                        )
+                    except (TypeError, ValueError):
+                        pass
         except Exception:
             pass
 
@@ -346,13 +387,43 @@ class ControllerEngine:
                 h = session.harvest_cfg
                 c = session.checkin_cfg
                 m = session.mining_cfg
+                fi = session.fishing_cfg
                 payload = {
                     "adb_path": self.adb_path,
+                    "disk_guard": {
+                        "enabled": self.disk_guard.enabled,
+                        "red_threshold_percent": self.disk_guard.red_threshold_percent,
+                    },
+                    "fishing_config": {
+                        "rod_slot": fi.rod_slot,
+                        "model_name": fi.model_name,
+                        "enable_shadow_filter": fi.enable_shadow_filter,
+                        "shadow_conf": fi.shadow_conf,
+                        "allowed_shadows": list(fi.allowed_shadows),
+                        "catch_action": fi.catch_action,
+                        "sell_rarities": list(fi.sell_rarities),
+                        "keep_crown": bool(fi.keep_crown),
+                        "keep_new": bool(fi.keep_new),
+                        "keep_new_record": bool(fi.keep_new_record),
+                        "max_fish": fi.max_fish,
+                        "cast_timeout_sec": fi.cast_timeout_sec,
+                        "shadow_scan_interval_sec": fi.shadow_scan_interval_sec,
+                        "skip_confirm_hits": fi.skip_confirm_hits,
+                        "cast_x": fi.cast_x,
+                        "cast_y": fi.cast_y,
+                        "reel_x": fi.reel_x,
+                        "reel_y": fi.reel_y,
+                        "auto_reboot_ram_percent": fi.auto_reboot_ram_percent,
+                        "auto_reboot_interval_min": fi.auto_reboot_interval_min,
+                        "auto_recover_disconnect": fi.auto_recover_disconnect,
+                    },
                     "mining_config": {
                         "nav_mode": m.nav_mode,
                         "start_zone": m.start_zone,
                         "max_rocks": m.max_rocks,
                         "zone_switch_sec": m.zone_switch_sec,
+                        "zone_switch_sec_obby": m.zone_switch_sec_obby,
+                        "zone_switch_sec_zombie": m.zone_switch_sec_zombie,
                         "max_mine_sec": m.max_mine_sec,
                         "max_miss_retries": m.max_miss_retries,
                         "joystick_x": m.joystick_x,
@@ -547,6 +618,8 @@ class ControllerEngine:
         int_fields = ("max_rocks", "max_miss_retries", "joystick_x", "joystick_y", "hit_x", "hit_y", "hammer_slot")
         float_fields = (
             "zone_switch_sec",
+            "zone_switch_sec_obby",
+            "zone_switch_sec_zombie",
             "max_mine_sec",
             "match_threshold",
             "poll_interval_sec",
@@ -567,7 +640,9 @@ class ControllerEngine:
             if key in data and data[key] is not None and str(data[key]).strip() != "":
                 val = float(data[key])
                 if key == "zone_switch_sec":
-                    val = max(15.0, min(600.0, val))
+                    val = max(10.0, min(600.0, val))
+                elif key in ("zone_switch_sec_obby", "zone_switch_sec_zombie"):
+                    val = 0.0 if val <= 0.0 else max(10.0, min(600.0, val))
                 elif key == "max_mine_sec":
                     val = max(8.0, min(120.0, val))
                 elif key == "match_threshold":
@@ -582,6 +657,53 @@ class ControllerEngine:
         if "auto_recover_disconnect" in data:
             cfg.auto_recover_disconnect = bool(data["auto_recover_disconnect"])
 
+    @staticmethod
+    def _apply_fishing_dict(cfg: FishingConfig, data: Dict) -> None:
+        if "model_name" in data and str(data["model_name"]).strip():
+            cfg.model_name = os.path.basename(str(data["model_name"]).strip()).replace(".onnx", "")
+        if "catch_action" in data and str(data["catch_action"]) in ("store", "sell_now"):
+            cfg.catch_action = str(data["catch_action"])
+        if "sell_rarities" in data and isinstance(data["sell_rarities"], list):
+            valid_r = set(vision.FISH_RARITY_KEYS)
+            cfg.sell_rarities = [
+                str(r).strip().lower() for r in data["sell_rarities"] if str(r).strip().lower() in valid_r
+            ]
+        for key in ("keep_crown", "keep_new", "keep_new_record"):
+            if key in data:
+                setattr(cfg, key, bool(data[key]))
+        if "allowed_shadows" in data and isinstance(data["allowed_shadows"], list):
+            valid_set = set(vision.FISHING_SHADOW_CLASSES)
+            cleaned = [str(s).strip().lower() for s in data["allowed_shadows"] if str(s).strip().lower() in valid_set]
+            if cleaned:
+                cfg.allowed_shadows = cleaned
+        for key in ("rod_slot", "max_fish", "skip_confirm_hits", "cast_x", "cast_y", "reel_x", "reel_y"):
+            if key in data and data[key] is not None and str(data[key]).strip() != "":
+                val = int(data[key])
+                if key == "rod_slot":
+                    val = max(0, min(8, val))
+                elif key == "max_fish":
+                    val = max(0, min(50000, val))
+                elif key == "skip_confirm_hits":
+                    val = max(1, min(5, val))
+                setattr(cfg, key, val)
+        for key in ("shadow_conf", "cast_timeout_sec", "shadow_scan_interval_sec", "auto_reboot_ram_percent", "auto_reboot_interval_min"):
+            if key in data and data[key] is not None and str(data[key]).strip() != "":
+                val = float(data[key])
+                if key == "shadow_conf":
+                    val = max(0.15, min(0.95, val))
+                elif key == "cast_timeout_sec":
+                    val = max(0.0, min(120.0, val))
+                elif key == "shadow_scan_interval_sec":
+                    val = max(0.18, min(3.0, val))
+                elif key == "auto_reboot_ram_percent":
+                    val = max(0.0, min(95.0, val))
+                elif key == "auto_reboot_interval_min":
+                    val = max(0.0, min(720.0, val))
+                setattr(cfg, key, val)
+        for key in ("enable_shadow_filter", "auto_recover_disconnect"):
+            if key in data:
+                setattr(cfg, key, bool(data[key]))
+
     def _resolve_tab_failed_csv(self, tab_csv_path: str, tab_csv_label: str) -> str:
         is_custom = os.path.abspath(tab_csv_path) != os.path.abspath(ACCOUNTS_CSV_PATH)
         if not is_custom:
@@ -593,7 +715,7 @@ class ControllerEngine:
         if key not in self.sessions:
             feats = _default_features()
             for fid, ov in self.default_feature_overrides.items():
-                if fid in ("C", "D") and fid in feats and isinstance(ov, dict):
+                if fid == "D" and fid in feats and isinstance(ov, dict):
                     for attr in ("name", "param_value", "tap_x", "tap_y", "action_type", "keycode"):
                         if attr in ov and ov[attr] is not None:
                             setattr(feats[fid], attr, ov[attr])
@@ -673,6 +795,8 @@ class ControllerEngine:
                 start_zone=self.default_mining_cfg.start_zone,
                 max_rocks=self.default_mining_cfg.max_rocks,
                 zone_switch_sec=self.default_mining_cfg.zone_switch_sec,
+                zone_switch_sec_obby=self.default_mining_cfg.zone_switch_sec_obby,
+                zone_switch_sec_zombie=self.default_mining_cfg.zone_switch_sec_zombie,
                 max_mine_sec=self.default_mining_cfg.max_mine_sec,
                 max_miss_retries=self.default_mining_cfg.max_miss_retries,
                 joystick_x=self.default_mining_cfg.joystick_x,
@@ -686,10 +810,40 @@ class ControllerEngine:
                 auto_recover_disconnect=self.default_mining_cfg.auto_recover_disconnect,
                 templates_dir=TEMPLATES_DIR,
             )
+            fi = FishingConfig(
+                screen_width=960,
+                screen_height=540,
+                rod_slot=self.default_fishing_cfg.rod_slot,
+                model_name=self.default_fishing_cfg.model_name,
+                enable_shadow_filter=self.default_fishing_cfg.enable_shadow_filter,
+                shadow_conf=self.default_fishing_cfg.shadow_conf,
+                allowed_shadows=list(self.default_fishing_cfg.allowed_shadows),
+                catch_action=self.default_fishing_cfg.catch_action,
+                sell_rarities=list(self.default_fishing_cfg.sell_rarities),
+                keep_crown=self.default_fishing_cfg.keep_crown,
+                keep_new=self.default_fishing_cfg.keep_new,
+                keep_new_record=self.default_fishing_cfg.keep_new_record,
+                max_fish=self.default_fishing_cfg.max_fish,
+                cast_timeout_sec=self.default_fishing_cfg.cast_timeout_sec,
+                shadow_scan_interval_sec=self.default_fishing_cfg.shadow_scan_interval_sec,
+                skip_confirm_hits=self.default_fishing_cfg.skip_confirm_hits,
+                cast_x=self.default_fishing_cfg.cast_x,
+                cast_y=self.default_fishing_cfg.cast_y,
+                reel_x=self.default_fishing_cfg.reel_x,
+                reel_y=self.default_fishing_cfg.reel_y,
+                auto_reboot_ram_percent=self.default_fishing_cfg.auto_reboot_ram_percent,
+                auto_reboot_interval_min=self.default_fishing_cfg.auto_reboot_interval_min,
+                auto_recover_disconnect=self.default_fishing_cfg.auto_recover_disconnect,
+                templates_dir=TEMPLATES_DIR,
+                models_dir=os.path.join(APP_ROOT, "models", "fishing"),
+            )
             feats["A"].param_value = h.max_pots
-            feats["B"].param_value = int(m.zone_switch_sec)
+            feats["B"].param_value = int(m.zone_switch_sec_obby or m.zone_switch_sec)
             feats["B"].tap_x = m.hit_x
             feats["B"].tap_y = m.hit_y
+            feats["C"].param_value = max(1, int(fi.rod_slot or 2))
+            feats["C"].tap_x = fi.cast_x
+            feats["C"].tap_y = fi.cast_y
             feats["CHECKIN"].param_value = c.shop_max_scrolls
             self.sessions[key] = TabSession(
                 serial=key,
@@ -697,6 +851,7 @@ class ControllerEngine:
                 harvest_cfg=h,
                 checkin_cfg=c,
                 mining_cfg=m,
+                fishing_cfg=fi,
                 accounts_csv=tab_csv_path,
                 accounts_csv_label=tab_csv_label,
                 failed_accounts_csv=tab_failed_path,
@@ -723,8 +878,30 @@ class ControllerEngine:
                 pass
         return inst
 
+    def _disk_watchdog_loop(self) -> None:
+        """Kiểm tra dung lượng ổ C định kỳ mỗi 60s; nếu báo đỏ (< 10% trống) sẽ tự dọn an toàn."""
+        # Đợi ngắn lúc khởi động để UI/server lên xong trước
+        if self._disk_watchdog_stop.wait(5.0):
+            return
+        while not self._disk_watchdog_stop.is_set():
+            try:
+                self.disk_guard.check_and_auto_clean(adb_path=self.adb_path, app_root=APP_ROOT)
+            except Exception:
+                pass
+            if self._disk_watchdog_stop.wait(60.0):
+                break
+
+    def clean_disk_now(self) -> Dict:
+        """Dọn rác ổ C ngay lập tức theo yêu cầu thủ công từ giao diện."""
+        return self.disk_guard.run_clean_now(
+            adb_path=self.adb_path,
+            app_root=APP_ROOT,
+            reason="thủ công",
+        )
+
     def shutdown(self) -> None:
         """Dừng toàn bộ tab và đóng sạch Persistent ADB Shell Pool."""
+        self._disk_watchdog_stop.set()
         self.toggle_all(False, all_tabs=True)
         with self.lock:
             inst = self._adb_client_inst
@@ -757,10 +934,20 @@ class ControllerEngine:
     # ------------------------------------------------------------------
     def scan_devices(self) -> List[Dict]:
         if not self.adb_path or not os.path.isfile(self.adb_path):
-            self.add_log(f"Không tìm thấy adb.exe tại: {self.adb_path or '(trống)'}", level="warn")
-            with self.lock:
-                self.devices = []
-            return []
+            detected = find_adb_executable(extra_roots=[APP_ROOT])
+            if detected and os.path.isfile(detected):
+                with self.lock:
+                    self.adb_path = detected
+                self._save_config_json()
+                self.add_log(f"Đã tự động dò thấy ADB tại: {detected}", level="ok")
+            else:
+                self.add_log(
+                    f"Không tìm thấy adb.exe tại: {self.adb_path or '(trống)'} — Hãy mở LDPlayer rồi bấm Quét lại hoặc nhập đường dẫn thư mục LDPlayer.",
+                    level="warn",
+                )
+                with self.lock:
+                    self.devices = []
+                return []
 
         try:
             client = self._client()
@@ -842,8 +1029,13 @@ class ControllerEngine:
         return True
 
     def set_adb_path(self, path: str) -> None:
+        cleaned = (path or "").strip().strip('"')
+        if cleaned and os.path.isdir(cleaned):
+            candidate = os.path.join(cleaned, "adb.exe")
+            if os.path.isfile(candidate):
+                cleaned = candidate
         with self.lock:
-            self.adb_path = path.strip()
+            self.adb_path = cleaned
         self._save_config_json()
         self.add_log(f"Đã cập nhật đường dẫn ADB: {self.adb_path}", level="info")
         self.scan_devices()
@@ -1424,6 +1616,8 @@ class ControllerEngine:
                 start_zone=m.start_zone,
                 max_rocks=m.max_rocks,
                 zone_switch_sec=m.zone_switch_sec,
+                zone_switch_sec_obby=m.zone_switch_sec_obby,
+                zone_switch_sec_zombie=m.zone_switch_sec_zombie,
                 max_mine_sec=m.max_mine_sec,
                 max_miss_retries=m.max_miss_retries,
                 joystick_x=m.joystick_x,
@@ -1468,6 +1662,76 @@ class ControllerEngine:
                 s.features["B"].last_run = f"Đá:{s.mining_summary.get('rocks_mined', 0)} ({now_str})"
                 s.stop_events.pop("B", None)
                 s.pause_events.pop("B", None)
+
+    def _feature_c_fishing_worker(
+        self,
+        serial: str,
+        stop_event: threading.Event,
+        pause_event: threading.Event,
+    ) -> None:
+        with self.lock:
+            sess = self._get_or_create_session(serial)
+            fi = sess.fishing_cfg
+            fi_cfg = FishingConfig(
+                screen_width=sess.screen_size[0],
+                screen_height=sess.screen_size[1],
+                rod_slot=fi.rod_slot,
+                model_name=fi.model_name,
+                enable_shadow_filter=fi.enable_shadow_filter,
+                shadow_conf=fi.shadow_conf,
+                allowed_shadows=list(fi.allowed_shadows),
+                catch_action=fi.catch_action,
+                sell_rarities=list(fi.sell_rarities),
+                keep_crown=fi.keep_crown,
+                keep_new=fi.keep_new,
+                keep_new_record=fi.keep_new_record,
+                max_fish=fi.max_fish,
+                cast_timeout_sec=fi.cast_timeout_sec,
+                shadow_scan_interval_sec=fi.shadow_scan_interval_sec,
+                skip_confirm_hits=fi.skip_confirm_hits,
+                cast_x=fi.cast_x,
+                cast_y=fi.cast_y,
+                reel_x=fi.reel_x,
+                reel_y=fi.reel_y,
+                auto_reboot_ram_percent=fi.auto_reboot_ram_percent,
+                auto_reboot_interval_min=fi.auto_reboot_interval_min,
+                auto_recover_disconnect=fi.auto_recover_disconnect,
+                templates_dir=TEMPLATES_DIR,
+                models_dir=os.path.join(APP_ROOT, "models", "fishing"),
+            )
+
+        def on_fishing_progress(data: Dict) -> None:
+            with self.lock:
+                s = self._get_or_create_session(serial)
+                s.fishing_state = data["last_state"]
+                s.fishing_summary = data
+                s.features["C"].last_run = (
+                    f"{data['model_name']} • Cá:{data['fish_caught']} • Bỏ:{data['shadows_skipped']} • Sửa:{data['repairs_done']}"
+                )
+
+        try:
+            wf = FishingWorkflow(
+                adb=self._client(),
+                serial=serial,
+                config=fi_cfg,
+                stop_event=stop_event,
+                log_cb=self.add_log,
+                progress_cb=on_fishing_progress,
+                pause_event=pause_event,
+            )
+            wf.run()
+        except Exception as exc:
+            self.add_log(f"Chức năng C (Câu cá) lỗi không mong muốn: {exc}", serial=serial, level="error")
+        finally:
+            now_str = datetime.now().strftime("%H:%M:%S")
+            with self.lock:
+                s = self._get_or_create_session(serial)
+                s.features["C"].enabled = False
+                s.features["C"].paused = False
+                s.features["C"].run_count += 1
+                s.features["C"].last_run = f"Cá:{s.fishing_summary.get('fish_caught', 0)} ({now_str})"
+                s.stop_events.pop("C", None)
+                s.pause_events.pop("C", None)
 
     def _generic_feature_worker(self, serial: str, feat_id: str, stop_event: threading.Event) -> None:
         while not stop_event.is_set():
@@ -1527,10 +1791,12 @@ class ControllerEngine:
                 return {"__conflict__": "Tab này đang chạy Chức năng A. Muốn chạy nối tiếp Điểm danh → Thu hoạch, hãy tích 'Điểm danh trước khi Thu hoạch' ngay trên Chức năng A rồi bật A!"}
             if next_state and feat_id == "A" and sess.features["CHECKIN"].enabled:
                 return {"__conflict__": "Tab này đang chạy Điểm danh lẻ. Muốn chạy nối tiếp Điểm danh → Thu hoạch cho cả CSV, hãy tắt ĐD, tích 'Điểm danh trước khi Thu hoạch' trên thẻ A rồi bật A!"}
-            if next_state and feat_id == "B" and (sess.features["A"].enabled or sess.features["CHECKIN"].enabled):
-                return {"__conflict__": "Tab này đang chạy Chức năng A / Điểm danh. Hãy tắt trước khi bật Chức năng B (Đập đá)!"}
-            if next_state and feat_id in ("A", "CHECKIN") and sess.features["B"].enabled:
-                return {"__conflict__": "Tab này đang chạy Chức năng B (Đập đá). Hãy tắt B trước khi bật A / Điểm danh!"}
+            if next_state and feat_id == "B" and (sess.features["A"].enabled or sess.features["CHECKIN"].enabled or sess.features["C"].enabled):
+                return {"__conflict__": "Tab này đang chạy Chức năng khác (A / Điểm danh / Câu cá). Hãy tắt trước khi bật Chức năng B (Đập đá)!"}
+            if next_state and feat_id == "C" and (sess.features["A"].enabled or sess.features["CHECKIN"].enabled or sess.features["B"].enabled):
+                return {"__conflict__": "Tab này đang chạy Chức năng khác (A / Điểm danh / Đập đá). Hãy tắt trước khi bật Chức năng C (Câu cá)!"}
+            if next_state and feat_id in ("A", "CHECKIN") and (sess.features["B"].enabled or sess.features["C"].enabled):
+                return {"__conflict__": "Tab này đang chạy Đập đá (B) hoặc Câu cá (C). Hãy tắt trước khi bật A / Điểm danh!"}
 
             feat.enabled = next_state
             feat.paused = False
@@ -1547,6 +1813,9 @@ class ControllerEngine:
                     worker_args = (target, ev, pev)
                 elif feat_id == "B":
                     worker_fn = self._feature_b_mining_worker
+                    worker_args = (target, ev, pev)
+                elif feat_id == "C":
+                    worker_fn = self._feature_c_fishing_worker
                     worker_args = (target, ev, pev)
                 else:
                     worker_fn = self._generic_feature_worker
@@ -1610,8 +1879,8 @@ class ControllerEngine:
             if not target:
                 self.add_log("Chưa có tab LDPlayer nào đang kết nối để bật chức năng.", level="warn")
                 return
-            # Bật A + C + D (tránh bật đồng thời B gây xung đột với A trên cùng 1 tab)
-            for fid in ("A", "C", "D"):
+            # Bật A + D (tránh bật đồng thời B/C gây xung đột với A trên cùng 1 tab)
+            for fid in ("A", "D"):
                 self.toggle_feature(fid, enabled=True, serial=target)
         else:
             with self.lock:
@@ -1661,7 +1930,7 @@ class ControllerEngine:
             want_pause = act == "pause_all"
             affected = 0
             for ser in all_serials:
-                for fid in ("CHECKIN", "A", "B"):
+                for fid in ("CHECKIN", "A", "B", "C"):
                     res = self.pause_feature(fid, paused=want_pause, serial=ser)
                     if isinstance(res, dict) and "__conflict__" not in res:
                         affected += 1
@@ -1736,7 +2005,7 @@ class ControllerEngine:
                 feat.tap_x = max(0, int(payload["tap_x"]))
             if "tap_y" in payload and str(payload["tap_y"]).strip() != "":
                 feat.tap_y = max(0, int(payload["tap_y"]))
-            if "action_type" in payload and payload["action_type"] in ("tap", "key", "fsm_harvest", "fsm_checkin", "fsm_mining"):
+            if "action_type" in payload and payload["action_type"] in ("tap", "key", "fsm_harvest", "fsm_checkin", "fsm_mining", "fsm_fishing"):
                 feat.action_type = payload["action_type"]
             if "keycode" in payload and str(payload["keycode"]).strip():
                 feat.keycode = str(payload["keycode"]).strip()
@@ -1758,13 +2027,24 @@ class ControllerEngine:
                 self._apply_harvest_dict(self.default_harvest_cfg, payload)
 
             if feat_id == "B":
-                if "zone_switch_sec" not in payload and "param_value" in payload:
+                if "zone_switch_sec" not in payload and "zone_switch_sec_obby" not in payload and "param_value" in payload:
                     payload = dict(payload, zone_switch_sec=feat.param_value)
+                    if sess.mining_cfg.zone_switch_sec_obby > 0:
+                        payload["zone_switch_sec_obby"] = feat.param_value
                 self._apply_mining_dict(sess.mining_cfg, payload)
-                feat.param_value = int(sess.mining_cfg.zone_switch_sec)
+                feat.param_value = int(sess.mining_cfg.zone_switch_sec_obby or sess.mining_cfg.zone_switch_sec)
                 feat.tap_x = sess.mining_cfg.hit_x
                 feat.tap_y = sess.mining_cfg.hit_y
                 self._apply_mining_dict(self.default_mining_cfg, payload)
+
+            if feat_id == "C":
+                if "rod_slot" not in payload and "param_value" in payload:
+                    payload = dict(payload, rod_slot=feat.param_value)
+                self._apply_fishing_dict(sess.fishing_cfg, payload)
+                feat.param_value = max(1, int(sess.fishing_cfg.rod_slot or 2))
+                feat.tap_x = sess.fishing_cfg.cast_x
+                feat.tap_y = sess.fishing_cfg.cast_y
+                self._apply_fishing_dict(self.default_fishing_cfg, payload)
 
             snapshot = asdict(feat)
 
@@ -1984,9 +2264,12 @@ class ControllerEngine:
                         "checkin_state": s.checkin_state,
                         "mining_state": s.mining_state,
                         "mining_rocks": int(s.mining_summary.get("rocks_mined", 0) or 0),
+                        "fishing_state": s.fishing_state,
+                        "fishing_caught": int(s.fishing_summary.get("fish_caught", 0) or 0),
                         "acc_progress": f"{s.current_acc_idx}/{s.total_acc}" if s.total_acc > 0 else "",
                         "feature_a_on": s.features["A"].enabled,
                         "feature_b_on": s.features["B"].enabled,
+                        "feature_c_on": s.features["C"].enabled,
                         "checkin_on": s.features["CHECKIN"].enabled,
                         "csv_label": s_label,
                         "csv_is_custom": s_is_custom,
@@ -2000,8 +2283,17 @@ class ControllerEngine:
                 )
 
             snapshots_list = blackbox.list_snapshots(DEBUG_SNAPSHOTS_DIR, limit=25)
+            disk_info = self.disk_guard.get_usage()
             system_metrics = {
                 "ram_percent": get_windows_memory_percent(),
+                "disk_free_gb": disk_info.get("free_gb", 0.0),
+                "disk_total_gb": disk_info.get("total_gb", 0.0),
+                "disk_free_percent": disk_info.get("free_percent", 0.0),
+                "disk_used_percent": disk_info.get("used_percent", 0.0),
+                "disk_is_red": bool(disk_info.get("is_red", False)),
+                "disk_auto_clean_enabled": bool(self.disk_guard.enabled),
+                "disk_last_clean_at": self.disk_guard.last_clean_at,
+                "disk_last_freed_gb": self.disk_guard.last_freed_gb,
                 "online_tabs": sum(1 for d in enriched_devices if d.get("online")),
                 "total_tabs": len(enriched_devices),
                 "running_tabs": sum(1 for d in enriched_devices if d.get("active_count", 0) > 0),
@@ -2018,6 +2310,8 @@ class ControllerEngine:
             h = sess.harvest_cfg
             c = sess.checkin_cfg
             m = sess.mining_cfg
+            fi = sess.fishing_cfg
+            fishing_models = vision.list_fishing_models(os.path.join(APP_ROOT, "models", "fishing"))
             harvest_tpls = [t for t in templates_status if t.get("group") == "harvest"]
             checkin_tpls = [t for t in templates_status if t.get("group") == "checkin"]
             mining_tpls = [t for t in templates_status if t.get("group") == "mining"]
@@ -2039,11 +2333,45 @@ class ControllerEngine:
                     "running": sess.features["B"].enabled,
                     "summary": dict(sess.mining_summary),
                 },
+                "fishing_status": {
+                    "state": sess.fishing_state,
+                    "running": sess.features["C"].enabled,
+                    "summary": dict(sess.fishing_summary),
+                },
+                "fishing_models": fishing_models,
+                "fishing_shadow_classes": list(vision.FISHING_SHADOW_CLASSES),
+                "fishing_config": {
+                    "rod_slot": fi.rod_slot,
+                    "model_name": fi.model_name,
+                    "enable_shadow_filter": fi.enable_shadow_filter,
+                    "shadow_conf": fi.shadow_conf,
+                    "allowed_shadows": list(fi.allowed_shadows),
+                    "catch_action": fi.catch_action,
+                    "sell_rarities": list(fi.sell_rarities),
+                    "keep_crown": bool(fi.keep_crown),
+                    "keep_new": bool(fi.keep_new),
+                    "keep_new_record": bool(fi.keep_new_record),
+                    "max_fish": fi.max_fish,
+                    "cast_timeout_sec": fi.cast_timeout_sec,
+                    "shadow_scan_interval_sec": fi.shadow_scan_interval_sec,
+                    "skip_confirm_hits": fi.skip_confirm_hits,
+                    "cast_x": fi.cast_x,
+                    "cast_y": fi.cast_y,
+                    "reel_x": fi.reel_x,
+                    "reel_y": fi.reel_y,
+                    "auto_reboot_ram_percent": fi.auto_reboot_ram_percent,
+                    "auto_reboot_interval_min": fi.auto_reboot_interval_min,
+                    "auto_recover_disconnect": fi.auto_recover_disconnect,
+                },
                 "mining_config": {
                     "nav_mode": m.nav_mode,
                     "start_zone": m.start_zone,
                     "max_rocks": m.max_rocks,
                     "zone_switch_sec": m.zone_switch_sec,
+                    "zone_switch_sec_obby": m.zone_switch_sec_obby,
+                    "zone_switch_sec_zombie": m.zone_switch_sec_zombie,
+                    "effective_zone_switch_obby": m.get_effective_zone_switch_sec(ZONE_OBBY),
+                    "effective_zone_switch_zombie": m.get_effective_zone_switch_sec(ZONE_ZOMBIE),
                     "max_mine_sec": m.max_mine_sec,
                     "max_miss_retries": m.max_miss_retries,
                     "joystick_x": m.joystick_x,
@@ -2198,7 +2526,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/state":
-            self._send_json(eng.get_state())
+            qs = parse_qs(parsed.query)
+            prev_hash = (qs.get("hash", [""])[0] or "").strip()
+            st = eng.get_state()
+            # Tính hash bỏ qua elapsed_sec (đồng hồ tự đếm trên UI từ started_at) để tránh re-render DOM thừa mỗi giây!
+            import hashlib
+            st_for_hash = dict(st)
+            if isinstance(st_for_hash.get("fishing_status"), dict):
+                fs_copy = dict(st_for_hash["fishing_status"])
+                if isinstance(fs_copy.get("summary"), dict):
+                    sum_copy = dict(fs_copy["summary"])
+                    sum_copy.pop("elapsed_sec", None)
+                    fs_copy["summary"] = sum_copy
+                st_for_hash["fishing_status"] = fs_copy
+            raw_sig = json.dumps(st_for_hash, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            cur_hash = hashlib.md5(raw_sig).hexdigest()[:16]
+            if prev_hash and prev_hash == cur_hash:
+                self._send_json({"unchanged": True, "state_hash": cur_hash})
+                return
+            st["state_hash"] = cur_hash
+            self._send_json(st)
             return
 
         if parsed.path == "/api/screenshot":
@@ -2496,6 +2843,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/logs/clear":
             eng.clear_logs()
             self._send_json({"ok": True, "state": eng.get_state()})
+            return
+
+        if parsed.path == "/api/system/clean-disk":
+            res = eng.clean_disk_now()
+            res["state"] = eng.get_state()
+            self._send_json(res)
             return
 
         self.send_error(HTTPStatus.NOT_FOUND)

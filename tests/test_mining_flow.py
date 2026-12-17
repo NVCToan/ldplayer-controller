@@ -1,8 +1,10 @@
 """Unit test toàn diện cho Chức năng B — Tự động Đập đá (Mining Vision + MiningWorkflow FSM)."""
 from __future__ import annotations
 
+import math
 import os
 import threading
+import time
 import unittest
 from typing import List, Tuple
 
@@ -85,6 +87,7 @@ class FakeMiningADB:
         self.hits = 0
         self.repair_checked = False
         self.repair_done = False
+        self.keys: List[str] = []
 
     def get_foreground_package(self, serial: str) -> str:
         return "com.vng.playtogether"
@@ -148,10 +151,26 @@ class FakeMiningADB:
             self.stage = "lobby"
 
     def keyevent(self, serial: str, keycode: str) -> None:
-        pass
+        self.keys.append(keycode)
 
 
 class TestMiningVisionAndFSM(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import workflows.mining_flow as mining_flow_mod
+        from mining_collector import HardExampleCollector
+
+        self._he_tmpdir = tempfile.TemporaryDirectory()
+        self._orig_get_shared_collector = mining_flow_mod.get_shared_collector
+        isolated_collector = HardExampleCollector(base_dir=self._he_tmpdir.name, max_samples=50, cooldown_sec=0.0)
+        mining_flow_mod.get_shared_collector = lambda: isolated_collector
+
+    def tearDown(self):
+        import workflows.mining_flow as mining_flow_mod
+
+        mining_flow_mod.get_shared_collector = self._orig_get_shared_collector
+        self._he_tmpdir.cleanup()
+
     def test_mining_detectors_on_synthetic_frames(self):
         self.assertIsNotNone(vision.find_mining_store_button(_make_store_popup()))
         self.assertIsNone(vision.find_mining_store_button(_make_ground_frame()))
@@ -521,7 +540,9 @@ class TestMiningVisionAndFSM(unittest.TestCase):
         wf_c._rotate_camera_by_rad(math.radians(60.0))
         x1, y_rot, x2, _ = adb_c.swipes[-1]
         self.assertGreater(x2, x1, "Xoay +60° CW phải vuốt TRÁI->PHẢI (x2 > x1)!")
-        self.assertLessEqual(y_rot, 130, f"Vị trí vuốt camera phải ở vùng trời cao (y<=130px), thực tế y={y_rot}!")
+        self.assertLessEqual(y_rot, 85, f"Vị trí vuốt camera phải ở vùng trời cao (y<=85px), thực tế y={y_rot}!")
+        self.assertGreaterEqual(min(x1, x2), 190, "Điểm vuốt camera phải tránh cụm Avatar/Mặt trăng bên trái!")
+        self.assertLessEqual(max(x1, x2), 620, "Điểm vuốt camera phải tránh cụm icon Sự kiện bên phải!")
         self.assertAlmostEqual(math.degrees(wf_c._cam_heading_rad), 60.0, delta=4.0)
 
         # Kiểm chứng _center_rock_on_screen: đá bên PHẢI -> vuốt TRÁI->PHẢI; đá bên TRÁI -> vuốt PHẢI->TRÁI
@@ -540,6 +561,23 @@ class TestMiningVisionAndFSM(unittest.TestCase):
             lx1, _, lx2, _ = adb_c.swipes[-1]
             self.assertLess(lx2, lx1, "Đá bên TRÁI phải vuốt PHẢI->TRÁI (x2 < x1) để đưa vào giữa!")
             self.assertLessEqual(lx1 - lx2, 110, "Hệ số gain căn giữa phải êm (<=110px với lệch 300px) tránh overshoot!")
+
+            # Kiểm chứng cơ chế bù deadzone: khi nhịp 1 đá đứng im (x=640 -> 640), nhịp 2 phải tăng lực vuốt
+            # và giữ cao độ trong dải trời cao (y<=100px), KHÔNG hạ xuống chạm vùng tên pet!
+            adb_c.swipes.clear()
+            orig_find = vision.find_mining_rocks
+            try:
+                stuck_rock = vision.MatchResult(x=640, y=306, w=110, h=96, score=0.72, label="yolo_rock_far")
+                vision.find_mining_rocks = lambda fr, conf_threshold=0.25: [stuck_rock]
+                wf_c._center_rock_on_screen(stuck_rock, 960, 540, max_steps=2)
+                self.assertEqual(len(adb_c.swipes), 2)
+                s1_x1, s1_y, s1_x2, _ = adb_c.swipes[0]
+                s2_x1, s2_y, s2_x2, _ = adb_c.swipes[1]
+                self.assertGreater(s2_x2 - s2_x1, s1_x2 - s1_x1, "Nhịp 2 sau khi đứng im phải tự bù lực vuốt mạnh hơn nhịp 1!")
+                self.assertGreaterEqual(s2_x2 - s2_x1, 56, "Nhịp bù deadzone phải đạt tối thiểu 56px!")
+                self.assertLessEqual(max(s1_y, s2_y), 100, f"Mọi nhịp vuốt căn giữa phải giữ trên trời cao (y<=100px), thực tế {(s1_y, s2_y)}!")
+            finally:
+                vision.find_mining_rocks = orig_find
         finally:
             vision._resolve_mining_onnx_path = orig_res_c
 
@@ -945,57 +983,415 @@ class TestMiningVisionAndFSM(unittest.TestCase):
         # Đá sạch không dính bảng tên Pet phải được ưu tiên đứng đầu!
         self.assertAlmostEqual(kept[0].score, 0.82, places=2)
 
-    def test_daily_limit_bubble_and_auto_stop_after_max_hits(self):
-        """Phát hiện bong bóng 'Hôm nay không thể thu thập thêm gì ở đây nữa!' (3 dòng chữ, không nhầm 1 dòng miss) và tự dừng sau 3 lần."""
-        # 1. Bong bóng 3 dòng chữ tối (đúng kích thước trên đầu nhân vật 960x540: ~200x88 tại y~150..238) -> PHẢI nhận True
-        limit_frame = np.full((540, 960, 3), (95, 115, 110), dtype=np.uint8)
-        cv2.rectangle(limit_frame, (380, 150), (580, 238), (252, 252, 252), -1)
-        for y_row in (164, 186, 208):
-            for x_char in range(400, 560, 11):
-                cv2.rectangle(limit_frame, (x_char, y_row), (x_char + 6, y_row + 11), (48, 48, 52), -1)
-        self.assertTrue(vision.has_mining_daily_limit_bubble(limit_frame))
+        # 4. Đá khổng lồ đứng sát bên cạnh biển tên Pet (conf=0.57) KHÔNG bị giết oan,
+        #    và đá thật chỉ bị đuôi Pet vẫy ở mép ngoài box (core_mov_pct == 0%) KHÔNG bị Static-Rock Gate hủy đập!
+        mega_beside_pet = vision.MatchResult(x=376, y=239, w=222, h=325, score=0.57, label="yolo_rock_hit")
+        self.assertFalse(vision.is_box_under_pet_nametag(mega_beside_pet, pills, 540))
+        kept_mega = wf._filter_mineable_rocks([mega_beside_pet], 960, 540, frame=frame)
+        self.assertEqual(len(kept_mega), 1)
 
-        # 2. Bong bóng đập hụt 1 dòng ('Không dính gì cả huhu') -> PHẢI trả False
-        miss_frame = np.full((540, 960, 3), (95, 115, 110), dtype=np.uint8)
-        cv2.rectangle(miss_frame, (370, 175), (590, 220), (252, 252, 252), -1)
-        for x_char in range(390, 570, 11):
-            cv2.rectangle(miss_frame, (x_char, 192), (x_char + 6, 203), (48, 48, 52), -1)
-        self.assertFalse(vision.has_mining_daily_limit_bubble(miss_frame))
-        self.assertFalse(vision.has_mining_daily_limit_bubble(np.full((540, 960, 3), (95, 115, 110), dtype=np.uint8)))
+        f_edge1 = np.full((540, 960, 3), (95, 100, 95), dtype=np.uint8)
+        cv2.rectangle(f_edge1, (400, 200), (500, 300), (145, 145, 150), -1)  # Đá thật đứng im toàn lõi
+        f_edge2 = f_edge1.copy()
+        # Đuôi Pet chỉ vẫy nhẹ ở góc trên-trái (20% diện tích box), lõi giữa 50% tĩnh tuyệt đối
+        cv2.rectangle(f_edge2, (400, 200), (424, 285), (240, 210, 120), -1)
+        rock_edge_box = vision.MatchResult(x=450, y=250, w=100, h=100, score=0.60, label="yolo_rock_hit")
+        m_edge = vision.measure_box_motion(f_edge1, f_edge2, rock_edge_box)
+        self.assertGreaterEqual(m_edge["mov_pct"], 15.0)
+        self.assertLess(m_edge["core_mov_pct"], 5.0)
 
-        # 3. Reset bộ đếm khi thu đá 'Bảo quản' thành công, và tự dừng gọn khi chạm max_daily_limit_hits=3!
+    def test_dark_and_red_avatar_map_pin_and_gps_fail_circuit_breaker(self):
+        """Tab có avatar áo đen (vd: 5560) hoặc áo đỏ vẫn phải nhận diện đúng ghim Plaza Map, loại icon xe đẩy & `!`, và không lặp tele vô hạn khi mất GPS!"""
+        obby_map_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "require", "Mining", "Obby-map.png")
+        if os.path.isfile(obby_map_path):
+            img = cv2.imread(obby_map_path)
+            pin0, hdg0 = vision.find_map_player_pin_and_heading(img)
+            self.assertIsNotNone(pin0)
+            self.assertIsNotNone(hdg0)
+
+            # Tô avatar ảnh thật áo đen/tóc đen (>50% pixel tối) vào đúng tâm ghim nhân vật
+            img_dark = img.copy()
+            cv2.circle(img_dark, (pin0.x, pin0.y), 19, (18, 16, 15), -1)
+            cv2.circle(img_dark, (pin0.x, pin0.y - 4), 8, (140, 175, 220), -1)
+            pin_dark, hdg_dark = vision.find_map_player_pin_and_heading(img_dark)
+            self.assertIsNotNone(pin_dark, "Avatar áo đen/tóc đen KHÔNG được bị từ chối trên Bản đồ Plaza!")
+            self.assertAlmostEqual(pin_dark.x, pin0.x, delta=6)
+            self.assertAlmostEqual(pin_dark.y, pin0.y, delta=6)
+            self.assertIsNotNone(hdg_dark)
+
+            # Tô avatar áo đỏ rực vào tâm ghim nhân vật
+            img_red = img.copy()
+            cv2.circle(img_red, (pin0.x, pin0.y), 19, (30, 35, 220), -1)
+            cv2.circle(img_red, (pin0.x, pin0.y - 4), 8, (140, 175, 220), -1)
+            pin_red, _ = vision.find_map_player_pin_and_heading(img_red)
+            self.assertIsNotNone(pin_red, "Avatar áo đỏ KHÔNG được bị từ chối nhầm thành dấu chấm than `!`!")
+            self.assertAlmostEqual(pin_red.x, pin0.x, delta=6)
+
+        # Kiểm chứng ngắt mạch GPS fail streak: không spam tele vô hạn nếu mất GPS liên tiếp
+        class _TouchFakeADB(FakeMiningADB):
+            def touch_down(self, serial, x, y):
+                pass
+
+            def touch_move(self, serial, x, y):
+                pass
+
+            def touch_up(self, serial, x, y):
+                pass
+
         wf = MiningWorkflow(
-            adb=FakeMiningADB(scenario="no_rocks"),
-            serial="emulator-5554",
-            config=MiningConfig(max_daily_limit_hits=3, templates_dir=TEMPLATES_DIR),
+            adb=_TouchFakeADB(scenario="no_rocks"),
+            serial="emulator-5560",
+            config=MiningConfig(nav_mode="robot", templates_dir=TEMPLATES_DIR),
             stop_event=threading.Event(),
         )
         wf._wait = lambda sec: wf._check_stop()
-        wf._record_daily_limit_hit("test_1")
-        wf._record_daily_limit_hit("test_2")
-        self.assertEqual(wf._daily_limit_hits, 2)
+        wf._read_map_gps = lambda: None
+        teleports = []
+        wf._state_teleport_zone = lambda z: teleports.append(z)
+        for _ in range(5):
+            wf._advance_robot_vacuum_step()
+        # Chỉ tele duy nhất 1 lần ở lần lỗi thứ 2, các lần 3..5 ngắt mạch chuyển quét tại chỗ!
+        self.assertEqual(len(teleports), 1, f"Không được spam tele vô hạn khi lỗi GPS liên tiếp: {teleports}")
 
-        # Thu được đá (Bảo quản) -> reset bộ đếm về 0!
-        store_frame = np.full((540, 960, 3), (75, 70, 82), dtype=np.uint8)
-        cv2.rectangle(store_frame, (595, 40), (945, 505), (255, 255, 255), -1)
-        cv2.rectangle(store_frame, (616, 432), (735, 493), (40, 210, 55), -1)
-        cv2.rectangle(store_frame, (743, 432), (863, 493), (235, 195, 45), -1)
-        cv2.circle(store_frame, (901, 462), 30, (40, 195, 250), -1)
-        self.assertEqual(wf._handle_mining_popups(store_frame), "store")
-        self.assertEqual(wf._daily_limit_hits, 0)
+    def test_indoor_school_hud_detection_triggers_immediate_teleport(self):
+        """Khi đi lạc vào trong Trường học (thanh lịch tiết học trắng viền xanh ở đỉnh màn hình) -> nhận diện ngay & tele về Obby!"""
+        # 1. Tạo khung hình giả lập bên trong Trường học (960x540): nền phòng xanh nhạt + thanh trắng viền xanh đậm 270x44 ở giữa trên
+        school_fr = np.full((540, 960, 3), (210, 185, 140), dtype=np.uint8)
+        # Viền xanh đậm xung quanh thanh lịch học (x: 345..615, y: 18..62)
+        cv2.rectangle(school_fr, (342, 16), (618, 65), (90, 55, 35), -1)
+        cv2.rectangle(school_fr, (345, 19), (615, 62), (252, 252, 252), -1)
+        self.assertTrue(vision.is_inside_school_hud(school_fr))
 
-        # Dính liên tiếp 3 lần trong run() -> tự dừng sạch với status='Đạt giới hạn ngày'
-        wf._state_ensure_ready = lambda: True
-        wf._state_search_rock = lambda: vision.MatchResult(x=480, y=350, w=80, h=75, score=0.88, label="yolo_rock_hit")
-        def _hit_limit(_rock):
-            wf._record_daily_limit_hit("bubble")
-            return False
-        wf._state_approach_and_mine = _hit_limit
+        # 2. Khung hình Plaza ngoài trời (bầu trời/tuyết sáng không có viền tối 2 cạnh) -> KHÔNG dương tính giả!
+        plaza_fr = np.full((540, 960, 3), (245, 240, 235), dtype=np.uint8)
+        self.assertFalse(vision.is_inside_school_hud(plaza_fr))
 
-        summary = wf.run()
-        self.assertEqual(summary.status, "Xong")
-        self.assertIn("giới hạn", summary.note.lower())
-        self.assertEqual(summary.daily_limit_hits, 3)
+        # 3. _advance_robot_vacuum_step gặp khung hình trong Trường -> tele ngay lập tức không cần đợi GPS fail streak!
+        wf = MiningWorkflow(
+            adb=FakeMiningADB(scenario="no_rocks"),
+            serial="emulator-5560",
+            config=MiningConfig(nav_mode="robot", templates_dir=TEMPLATES_DIR),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda sec: wf._check_stop()
+        wf._capture_bgr_fast = lambda: school_fr
+        teleports = []
+        wf._state_teleport_zone = lambda z: teleports.append(z) or True
+        handled, _ = wf._advance_robot_vacuum_step()
+        self.assertTrue(handled)
+        self.assertEqual(teleports, [ZONE_OBBY])
+
+    def test_7am_daily_wheel_auto_spun_and_closed_in_mining(self):
+        """Lúc 7h sáng qua ngày mới bung Vòng quay đầu ngày (`btn_wheel_go`) -> Đập đá tự bấm GO!, nhận OK, gửi Back đóng & không bị treo!"""
+        tpl_go = vision.load_template(os.path.join(TEMPLATES_DIR, "btn_wheel_go.png"))
+        tpl_ok = vision.load_template(os.path.join(TEMPLATES_DIR, "btn_ok_blue.png"))
+        tpl_phone = vision.load_template(os.path.join(TEMPLATES_DIR, "icon_phone.png"))
+        if tpl_go is None or tpl_ok is None or tpl_phone is None:
+            self.skipTest("Thiếu template vòng quay/OK/phone")
+
+        def make_frame(with_go=False, with_ok=False, with_phone=False):
+            fr = np.full((540, 960, 3), (50, 75, 65), dtype=np.uint8)
+            if with_go:
+                gh, gw = tpl_go.shape[:2]
+                fr[250 : 250 + gh, 430 : 430 + gw] = tpl_go
+            if with_ok:
+                oh, ow = tpl_ok.shape[:2]
+                fr[360 : 360 + oh, 420 : 420 + ow] = tpl_ok
+            if with_phone:
+                ph, pw = tpl_phone.shape[:2]
+                fr[210 : 210 + ph, 895 : 895 + pw] = tpl_phone
+            return fr
+
+        frames = iter([
+            make_frame(with_go=True),   # _wait_lobby_ready thấy vòng quay
+            make_frame(with_go=True),   # _handle_daily_wheel_once before tap
+            make_frame(with_ok=True),   # sau khi bấm GO! -> hiện OK
+            make_frame(with_ok=True),   # vòng chờ OK -> bấm OK
+            make_frame(with_phone=True),  # clear hit 1
+            make_frame(with_phone=True),  # clear hit 2
+            make_frame(with_phone=True),  # late check sau settle -> sạch!
+        ])
+
+        adb = FakeMiningADB(scenario="no_rocks")
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5560",
+            config=MiningConfig(templates_dir=TEMPLATES_DIR, lobby_timeout_sec=10.0),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda sec: wf._check_stop()
+        wf._capture_bgr = lambda check_crash=True: next(frames, make_frame(with_phone=True))
+        wf._ensure_hammer_equipped = lambda *a, **kw: True
+
+        ok = wf._wait_lobby_ready_after_relaunch(timeout_sec=10.0, max_frozen_restarts=0)
+        self.assertTrue(ok)
+        self.assertTrue(wf._wheel_spun_done)
+        self.assertTrue(any(k == "KEYCODE_BACK" for k in adb.keys), "Phải gửi KEYCODE_BACK đóng vòng quay sau khi bấm OK!")
+
+    def test_backyard_stairs_detour_strafes_west_and_pet_preserves_locked_rock(self):
+        """Ở sân sau Trường học gặp đá bên kia cầu thang -> lách về phía TÂY (sân thoáng), không đâm vào tường trường; và không xóa nhầm đá thật đã khóa khi Pet chạy ngang!"""
+        class _DetourADB(FakeMiningADB):
+            def touch_down(self, serial, x, y):
+                pass
+
+            def touch_move(self, serial, x, y):
+                pass
+
+            def touch_up(self, serial, x, y):
+                pass
+
+        wf = MiningWorkflow(
+            adb=_DetourADB(scenario="no_rocks"),
+            serial="emulator-5560",
+            config=MiningConfig(nav_mode="robot", templates_dir=TEMPLATES_DIR),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda sec: wf._check_stop()
+        wf._last_gps = (-80, 20)
+        wf._cam_heading_rad = -math.pi / 2.0  # Nhìn thẳng hướng Bắc (tường/cầu thang bên PHẢI, sân thoáng bên TRÁI!)
+
+        # Kiểm tra bảo vệ đá đã khóa khi Pet chạy ngang (conf giảm nhẹ xuống 0.58 dưới biển tên Pet nhưng trùng vị trí đá đã khóa)
+        frame = np.full((540, 960, 3), (125, 138, 115), dtype=np.uint8)
+        cv2.rectangle(frame, (410, 185), (510, 203), (42, 44, 46), -1)
+        for rx in range(418, 502, 7):
+            cv2.rectangle(frame, (rx, 190), (rx + 4, 199), (45, 238, 65), -1)
+        rock_under_pet = vision.MatchResult(x=460, y=280, w=82, h=76, score=0.58, label="yolo_rock_hit")
+        # Không có preserve_near_pt -> bị lọc
+        self.assertEqual(len(wf._filter_mineable_rocks([rock_under_pet], 960, 540, frame=frame)), 0)
+        # Đã khóa đá thật ở gần (465, 285) -> GIỮ LẠI không giết oan khi Pet lướt qua!
+        kept_locked = wf._filter_mineable_rocks([rock_under_pet], 960, 540, frame=frame, preserve_near_pt=(465, 285))
+        self.assertEqual(len(kept_locked), 1)
+
+        # Kiểm tra hướng lách cầu thang sân sau: nhìn Bắc -> lách TRÁI (dx < 0)
+        moves = []
+        wf._move_joystick = lambda dx, dy, duration_ms=550: moves.append((dx, dy, duration_ms))
+        blank_fr = np.full((540, 960, 3), (80, 85, 95), dtype=np.uint8)
+        wf._capture_bgr_fast = lambda: blank_fr
+        far_rock = vision.MatchResult(x=480, y=240, w=48, h=42, score=0.86, label="yolo_rock_far")
+
+        # Mô phỏng bám đá xa không tiến gần thêm > 1.25s -> kích hoạt lách cầu thang
+        orig_find = vision.find_mining_rocks
+        orig_mono = time.monotonic
+        fake_t = [100.0]
+
+        def step_mono():
+            fake_t[0] += 0.45
+            return fake_t[0]
+
+        try:
+            vision.find_mining_rocks = lambda fr, **kw: [far_rock]
+            import workflows.mining_flow as mf_mod
+            mf_mod.time.monotonic = step_mono
+            wf._verify_and_face_rock_before_swing = lambda r, w, h: None
+            wf._rotate_camera = lambda *a, **kw: None
+            wf._state_approach_and_mine(far_rock)
+        finally:
+            vision.find_mining_rocks = orig_find
+            import workflows.mining_flow as mf_mod
+            mf_mod.time.monotonic = orig_mono
+
+        # Phải có nhịp lùi (0, 85, 350) + lách rộng sang TRÁI (-85, -15, 850) + bước tới (0, -85, 750)
+        self.assertIn((0, 85, 350), moves)
+        self.assertIn((-85, -15, 850), moves, f"Nhìn hướng Bắc ở sân sau phải lách sang TRÁI (-85), nhận: {moves}")
+        self.assertIn((0, -85, 750), moves)
+
+    def test_universal_popup_dismissal_x_dimmed_and_fullscreen_esc(self):
+        """Tự động tắt mọi popup khi hiện lên: (1) nút X chuẩn, (2) popup làm mờ Sảnh không có X -> ESC, (3) popup tĩnh toàn màn hình không click ngoài/X được -> ESC!"""
+        tpl_phone = vision.load_template(os.path.join(TEMPLATES_DIR, "icon_phone.png"))
+        tpl_x = vision.load_template(os.path.join(TEMPLATES_DIR, "btn_close_x.png"))
+        if tpl_phone is None or tpl_x is None:
+            self.skipTest("Thiếu template icon_phone hoặc btn_close_x")
+
+        adb = FakeMiningADB(scenario="no_rocks")
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5560",
+            config=MiningConfig(templates_dir=TEMPLATES_DIR, lobby_timeout_sec=15.0),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda sec: wf._check_stop()
+        wf.state = MiningState.SEARCH_ROCK
+
+        # 1) Popup có nút X chuẩn (`btn_close_x`) khi đang SEARCH_ROCK -> tự bấm X đóng!
+        fr_x = np.full((540, 960, 3), (60, 70, 80), dtype=np.uint8)
+        xh, xw = tpl_x.shape[:2]
+        fr_x[90 : 90 + xh, 760 : 760 + xw] = tpl_x
+        self.assertTrue(wf._dismiss_unexpected_popup_if_any(fr_x))
+        self.assertTrue(any(750 <= tx <= 830 and 80 <= ty <= 150 for tx, ty in adb.taps))
+
+        # 2) Popup che mờ Sảnh (icon_phone dimmed, KHÔNG có nút X) khi đang SEARCH_ROCK -> gửi phím ESC/Back!
+        adb.keys.clear()
+        fr_dim = np.full((540, 960, 3), (30, 35, 40), dtype=np.uint8)
+        ph, pw = tpl_phone.shape[:2]
+        fr_dim[210 : 210 + ph, 895 : 895 + pw] = (tpl_phone.astype(np.float32) * 0.45).astype(np.uint8)
+        self.assertTrue(wf._dismiss_unexpected_popup_if_any(fr_dim))
+        self.assertIn("KEYCODE_BACK", adb.keys)
+
+        # 3) Popup tĩnh toàn màn hình (không có icon_phone, không có nút X, chạm màn hình không tắt) trong _wait_lobby_ready_after_relaunch -> gửi ESC!
+        adb.keys.clear()
+        fr_full_popup = np.full((540, 960, 3), (95, 110, 140), dtype=np.uint8)
+        cv2.rectangle(fr_full_popup, (180, 90), (780, 450), (235, 225, 200), -1)
+        fr_clean_lobby = np.full((540, 960, 3), (65, 85, 75), dtype=np.uint8)
+        fr_clean_lobby[210 : 210 + ph, 895 : 895 + pw] = tpl_phone
+
+        esc_sent = [False]
+        orig_back = wf._back
+
+        def tracked_back():
+            esc_sent[0] = True
+            orig_back()
+
+        wf._back = tracked_back
+        wf._capture_bgr = lambda check_crash=True: fr_clean_lobby if esc_sent[0] else fr_full_popup
+        wf._ensure_hammer_equipped = lambda *a, **kw: True
+
+        import workflows.mining_flow as mf_mod
+        orig_mono = mf_mod.time.monotonic
+        fake_t = [500.0]
+
+        def advance_t():
+            fake_t[0] += 1.6
+            return fake_t[0]
+
+        try:
+            mf_mod.time.monotonic = advance_t
+            ok = wf._wait_lobby_ready_after_relaunch(timeout_sec=30.0, max_frozen_restarts=0)
+        finally:
+            mf_mod.time.monotonic = orig_mono
+
+        self.assertTrue(ok)
+        self.assertTrue(esc_sent[0], "Popup tĩnh toàn màn hình không click được phải gửi ESC/Back để đóng!")
+        self.assertIn("KEYCODE_BACK", adb.keys)
+
+    def test_network_unstable_single_ok_dialog_taps_ok_and_reenters_lobby(self):
+        """Hộp thoại 'Mạng không ổn định ##4005' (1 nút OK xanh giữa thẻ trắng, nền tối mờ) -> bấm OK, KHÔNG nhầm hộp thoại Thoát game, và kích hoạt tải lại vào Sảnh!"""
+        from workflows.mining_flow import _NetworkReloadNeeded
+
+        # 1. Tạo hộp thoại 'Mạng không ổn định ##4005' chuẩn 960x540 (nền tối mờ + thẻ trắng giữa + đúng 1 nút OK xanh dương giữa)
+        fr_net = np.full((540, 960, 3), (45, 42, 52), dtype=np.uint8)
+        cv2.rectangle(fr_net, (205, 85), (755, 465), (255, 255, 255), -1)
+        # Nút xanh dương OK duy nhất ở chính giữa dưới (BGR ~ 245, 195, 50 -> H~96)
+        cv2.rectangle(fr_net, (390, 384), (566, 446), (245, 195, 50), -1)
+        m_net = vision.find_single_ok_alert_dialog(fr_net)
+        self.assertIsNotNone(m_net, "Phải nhận diện chính xác hộp thoại 1 nút OK 'Mạng không ổn định'!")
+        self.assertAlmostEqual(m_net.x, 478, delta=12)
+        self.assertAlmostEqual(m_net.y, 415, delta=12)
+
+        # 2. Hộp thoại 'Thoát trò chơi?' (có nút cam ở trên + nút xanh ở dưới) TUYỆT ĐỐI không được khớp thành single_ok!
+        fr_exit = np.full((540, 960, 3), (45, 42, 52), dtype=np.uint8)
+        cv2.rectangle(fr_exit, (295, 165), (665, 365), (255, 255, 255), -1)
+        cv2.rectangle(fr_exit, (345, 240), (615, 286), (30, 140, 245), -1)  # nút cam
+        cv2.rectangle(fr_exit, (345, 294), (615, 340), (245, 190, 40), -1)  # nút xanh
+        self.assertIsNotNone(vision.find_exit_game_dialog(fr_exit))
+        self.assertIsNone(vision.find_single_ok_alert_dialog(fr_exit))
+
+        # 3. Trong lúc đang đập đá (SEARCH_ROCK) gặp 'Mạng không ổn định' -> bấm OK và ném _NetworkReloadNeeded để run() chờ Sảnh & tele lại!
+        adb = FakeMiningADB(scenario="no_rocks")
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5560",
+            config=MiningConfig(templates_dir=TEMPLATES_DIR),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda sec: wf._check_stop()
+        wf.state = MiningState.SEARCH_ROCK
+        with self.assertRaises(_NetworkReloadNeeded):
+            wf._dismiss_unexpected_popup_if_any(fr_net)
+        self.assertTrue(any(440 <= tx <= 520 and 385 <= ty <= 445 for tx, ty in adb.taps))
+
+        # 4. Khi đang ở trong _wait_lobby_ready_after_relaunch -> bấm OK và trả về True (không ném exception) để chờ tiếp vào Sảnh!
+        adb.taps.clear()
+        wf._in_relaunch_wait = True
+        self.assertTrue(wf._dismiss_unexpected_popup_if_any(fr_net))
+        self.assertTrue(any(440 <= tx <= 520 and 385 <= ty <= 445 for tx, ty in adb.taps))
+
+    def test_per_zone_switch_timeout_config_and_apply(self):
+        """Kiểm chứng tinh chỉnh thời gian chuyển khu riêng cho Obby Race và Nhà Ma (Zombie Virus)."""
+        from web_server import ControllerEngine
+
+        # 1. Config mới đặt riêng cho từng khu -> tôn trọng chính xác từng khu kể cả trong chế độ robot!
+        cfg_custom = MiningConfig(
+            nav_mode="robot",
+            zone_switch_sec=60.0,
+            zone_switch_sec_obby=95.0,
+            zone_switch_sec_zombie=22.0,
+        )
+        self.assertEqual(cfg_custom.get_effective_zone_switch_sec(ZONE_OBBY), 95.0)
+        self.assertEqual(cfg_custom.get_effective_zone_switch_sec(ZONE_ZOMBIE), 22.0)
+
+        # 2. Config cũ (chỉ đặt zone_switch_sec, 2 trường riêng = 0) -> giữ tương thích ngược hoàn toàn
+        cfg_legacy_robot = MiningConfig(nav_mode="robot", zone_switch_sec=45.0)
+        self.assertEqual(cfg_legacy_robot.get_effective_zone_switch_sec(ZONE_OBBY), 150.0)
+        self.assertEqual(cfg_legacy_robot.get_effective_zone_switch_sec(ZONE_ZOMBIE), 60.0)
+
+        cfg_legacy_fixed = MiningConfig(nav_mode="fixed", zone_switch_sec=40.0)
+        self.assertEqual(cfg_legacy_fixed.get_effective_zone_switch_sec(ZONE_OBBY), 40.0)
+        self.assertEqual(cfg_legacy_fixed.get_effective_zone_switch_sec(ZONE_ZOMBIE), 40.0)
+
+        # 3. _apply_mining_dict nạp và kẹp ngưỡng an toàn [10..600] (hoặc 0 để về tự động)
+        cfg_api = MiningConfig()
+        ControllerEngine._apply_mining_dict(
+            cfg_api,
+            {"zone_switch_sec_obby": 85, "zone_switch_sec_zombie": 5, "zone_switch_sec": 85},
+        )
+        self.assertEqual(cfg_api.zone_switch_sec_obby, 85.0)
+        self.assertEqual(cfg_api.zone_switch_sec_zombie, 10.0)
+        self.assertEqual(cfg_api.get_effective_zone_switch_sec(ZONE_ZOMBIE), 10.0)
+
+        ControllerEngine._apply_mining_dict(cfg_api, {"zone_switch_sec_zombie": 0})
+        self.assertEqual(cfg_api.zone_switch_sec_zombie, 0.0)
+
+    def test_miss_bubble_does_not_reset_between_swings_and_counts_spot_skip(self):
+        """Đảm bảo khi bong bóng đập hụt che mất vật thể giả, bot vẫn tăng _spot_fake_skips để thoát khu không bị kẹt lặp."""
+        class DisappearingFakePropADB(FakeMiningADB):
+            def __init__(self):
+                super().__init__(scenario="fake_rock")
+                self.hits_seen = 0
+                self.after_miss_captures = 0
+
+            def touch_down(self, serial, x, y):
+                pass
+
+            def touch_move(self, serial, x, y):
+                pass
+
+            def touch_up(self, serial, x, y):
+                pass
+
+            def tap(self, serial, x, y):
+                super().tap(serial, x, y)
+                if abs(x - 763) < 60 and abs(y - 336) < 60:
+                    self.hits_seen += 1
+
+            def screencap_png(self, serial):
+                if self.hits_seen == 0:
+                    return _encode_png(_make_ground_frame(with_rock=True, with_miss=False))
+                if self.after_miss_captures == 0:
+                    self.after_miss_captures += 1
+                    return _encode_png(_make_ground_frame(with_rock=True, with_miss=True))
+                # Bong bóng đập hụt che mất hộp vật thể giả -> frame recheck không thấy đá
+                return _encode_png(_make_ground_frame(with_rock=False, with_miss=False))
+
+        orig_res = vision._resolve_mining_onnx_path
+        vision._resolve_mining_onnx_path = lambda explicit_path=None: None
+        try:
+            adb = DisappearingFakePropADB()
+            wf = MiningWorkflow(
+                adb=adb,
+                serial="emulator-5554",
+                config=MiningConfig(max_miss_retries=2, templates_dir=TEMPLATES_DIR),
+                stop_event=threading.Event(),
+            )
+            wf._wait = lambda sec: wf._check_stop()
+            rock = vision.MatchResult(x=480, y=360, w=88, h=80, score=0.85, label="yolo_rock_hit")
+            wf._state_approach_and_mine(rock)
+            self.assertGreaterEqual(
+                wf._spot_fake_skips,
+                1,
+                "Khi vừa gặp bong bóng đập hụt rồi mất box vật thể giả, phải cộng _spot_fake_skips để tránh kẹt lặp!",
+            )
+        finally:
+            vision._resolve_mining_onnx_path = orig_res
 
 
 if __name__ == "__main__":

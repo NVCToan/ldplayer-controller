@@ -24,6 +24,7 @@ from typing import Callable, Dict, Optional
 
 import vision
 from adb_client import get_windows_memory_percent
+import disk_cleaner
 
 _OOM_MARKERS = (
     "outofmemoryerror",
@@ -184,6 +185,13 @@ class RuntimeHealthGuard:
         if count_unit:
             self.units_since_reboot += 1
 
+        # Kiểm tra ổ C báo đỏ tại mọi điểm dừng an toàn của các workflow (Điểm danh, A, B, ...)
+        try:
+            adb_path = getattr(self.adb, "adb_path", "") or ""
+            disk_cleaner.get_shared_disk_guard().check_and_auto_clean(adb_path=adb_path)
+        except Exception:
+            pass
+
         if not hasattr(self.adb, "restart_ldplayer_instance"):
             return False
 
@@ -323,6 +331,31 @@ class RuntimeHealthGuard:
         finally:
             _RAM_REBOOT_QUEUE_LOCK.release()
 
+    def _restart_instance_serialized(self) -> bool:
+        """Khởi động lại tab LDPlayer có khóa hàng đợi tuần tự tránh 2 tab reboot chồng chéo VirtualBox."""
+        acquired = _RAM_REBOOT_QUEUE_LOCK.acquire(blocking=False)
+        if not acquired:
+            self._log(
+                f"Tab khác đang khởi động lại LDPlayer -> tab {self.serial} chờ tới lượt hồi phục...",
+                level="info",
+            )
+            while not acquired:
+                self._check_stop()
+                acquired = _RAM_REBOOT_QUEUE_LOCK.acquire(timeout=0.4)
+        try:
+            self._check_stop()
+            return bool(
+                self.adb.restart_ldplayer_instance(
+                    self.serial,
+                    wait_boot_sec=self.wait_boot_sec,
+                    stop_event=self.stop_event,
+                )
+            )
+        except Exception:
+            return False
+        finally:
+            _RAM_REBOOT_QUEUE_LOCK.release()
+
     def try_recover_from_error(self, error_text: str) -> bool:
         """
         Watchdog chữa bệnh khi gặp lỗi mất kết nối ADB hoặc OpenCV OutOfMemoryError.
@@ -359,16 +392,7 @@ class RuntimeHealthGuard:
             release_process_memory(clear_templates=True, clear_onnx=True)
             recovered = False
             if can_restart:
-                try:
-                    recovered = bool(
-                        self.adb.restart_ldplayer_instance(
-                            self.serial,
-                            wait_boot_sec=self.wait_boot_sec,
-                            stop_event=self.stop_event,
-                        )
-                    )
-                except Exception:
-                    recovered = False
+                recovered = self._restart_instance_serialized()
             else:
                 # Không có ldconsole (ví dụ thiết bị thật / test tối giản): vẫn hồi phục bằng xả cache + GC
                 recovered = True
@@ -400,16 +424,7 @@ class RuntimeHealthGuard:
             except Exception:
                 recovered = False
         if not recovered and can_restart:
-            try:
-                recovered = bool(
-                    self.adb.restart_ldplayer_instance(
-                        self.serial,
-                        wait_boot_sec=self.wait_boot_sec,
-                        stop_event=self.stop_event,
-                    )
-                )
-            except Exception:
-                recovered = False
+            recovered = self._restart_instance_serialized()
         self._check_stop()
         if recovered:
             self.reboots_done += 1

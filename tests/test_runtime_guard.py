@@ -364,6 +364,237 @@ class TestMiningWorkflowOOMRecovery(unittest.TestCase):
         self.assertTrue(guard.check_and_prevent_oom())
         self.assertEqual(adb.restart_calls, 2)
 
+    def test_wait_lobby_after_oom_reboot_relaunches_when_on_launcher_instead_of_stopping(self) -> None:
+        """
+        Hồi quy sự cố tab 5554 (00:26-00:28): sau khi Watchdog reboot vì OutOfMemoryError,
+        nếu màn hình vẫn bị đá ra LDPlayer Launcher lúc `_wait_lobby_ready_after_relaunch` đang chạy,
+        tuyệt đối KHÔNG ném `_GameCrashed` thoát khỏi vòng hồi phục làm dừng tab, mà phải tự mở lại game!
+        """
+        from workflows.mining_flow import _GameCrashed
+
+        class _LauncherRecoveryADB(_DummyGuardADB):
+            def __init__(self) -> None:
+                super().__init__()
+                self.fg_pkg = "com.vng.playtogether"
+
+            def get_foreground_package(self, serial: str) -> str:
+                return self.fg_pkg
+
+            def launch_app(self, serial: str, package: str) -> None:
+                super().launch_app(serial, package)
+                # Lần launch đầu (ngay sau reboot) giả lập bị LDPlayer Launcher nuốt mất focus;
+                # lần launch thứ 2 (từ _wait_lobby_ready_after_relaunch) mới lên game thành công!
+                if self.launch_calls == 1:
+                    self.fg_pkg = "com.android.launcher3"
+                else:
+                    self.fg_pkg = package
+
+        adb = _LauncherRecoveryADB()
+        logs = []
+        cfg = MiningConfig(
+            max_rocks=1,
+            auto_reboot_ram_percent=0.0,
+            auto_reboot_interval_min=0.0,
+            auto_recover_disconnect=True,
+        )
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5554",
+            config=cfg,
+            stop_event=threading.Event(),
+            log_cb=lambda msg, ser, lvl: logs.append((lvl, msg)),
+        )
+        wf._wait = lambda s: None
+        wf._tap = lambda x, y: None
+        wf._handle_mining_popups = lambda fr: False
+        wf._dismiss_unexpected_popup_if_any = lambda fr: False
+        wf._ensure_hammer_equipped = lambda fr, force_slot_fallback=False: True
+        wf._state_teleport_zone = lambda zone: None
+
+        # _capture_bgr(check_crash=True) sẽ ném _GameCrashed nếu đang ở Launcher -> khóa chặt rằng
+        # _wait_lobby_ready_after_relaunch phải gọi check_crash=False!
+        def fake_capture(check_crash: bool = True):
+            if check_crash and wf._is_on_launcher():
+                raise _GameCrashed("Game bị văng ra màn hình chính LDPlayer")
+            return np.zeros((540, 960, 3), dtype=np.uint8)
+
+        wf._capture_bgr = fake_capture
+        wf._find_clear_phone = lambda fr: (
+            (vision.MatchResult(x=880, y=180, w=40, h=40, score=0.95, label="phone"), False)
+            if adb.fg_pkg == "com.vng.playtogether"
+            else (None, False)
+        )
+
+        search_calls = {"n": 0}
+
+        def fake_search():
+            wf._set_state(MiningState.SEARCH_ROCK)
+            search_calls["n"] += 1
+            if search_calls["n"] == 1:
+                raise RuntimeError("OpenCV OutOfMemoryError: Failed to allocate")
+            return vision.MatchResult(x=480, y=320, w=80, h=80, score=0.9, label="yolo_rock_hit")
+
+        def fake_mine(rock):
+            wf._set_state(MiningState.APPROACH_AND_MINE)
+            wf.summary.rocks_mined += 1
+
+        wf._state_search_rock = fake_search
+        wf._state_approach_and_mine = fake_mine
+
+        summary = wf.run()
+        self.assertEqual(summary.status, "Xong", msg=f"Logs: {logs}")
+        self.assertEqual(summary.rocks_mined, 1)
+        self.assertEqual(adb.restart_calls, 1)
+        # 1 lần do Watchdog gọi + 1 lần tự mở lại bên trong _wait_lobby_ready_after_relaunch
+        self.assertGreaterEqual(adb.launch_calls, 2)
+
+    def test_mining_resets_crash_count_after_healthy_mining_cycle(self) -> None:
+        """
+        Văng game rải rác cách nhau nhiều lượt đập thành công (không liên tiếp) phải reset `crash_count = 0`,
+        không được cộng dồn cả ngày rồi dừng oan khi vượt `max_crash_restarts`.
+        """
+        from workflows.mining_flow import _GameCrashed
+
+        adb = _DummyGuardADB()
+        cfg = MiningConfig(
+            max_rocks=4,
+            max_crash_restarts=2,
+            auto_reboot_ram_percent=0.0,
+            auto_reboot_interval_min=0.0,
+            auto_recover_disconnect=True,
+        )
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5554",
+            config=cfg,
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda s: None
+        wf._ensure_game_foreground = lambda force_check=False: False
+        wf._wait_lobby_ready_after_relaunch = lambda timeout_sec=80.0: True
+        wf._state_teleport_zone = lambda zone: None
+
+        # Xen kẽ: đập được 1 viên -> văng 1 lần -> lặp 4 lần (tổng 3 lần văng > max_crash_restarts=2)
+        calls = {"n": 0}
+
+        def fake_search():
+            calls["n"] += 1
+            if calls["n"] in (2, 4, 6):
+                raise _GameCrashed("Game bị văng ra màn hình chính LDPlayer")
+            return vision.MatchResult(x=480, y=320, w=80, h=80, score=0.9, label="yolo_rock_hit")
+
+        def fake_mine(rock):
+            wf.summary.rocks_mined += 1
+
+        wf._state_search_rock = fake_search
+        wf._state_approach_and_mine = fake_mine
+
+        summary = wf.run()
+        self.assertEqual(summary.status, "Xong")
+        self.assertEqual(summary.rocks_mined, 4)
+        self.assertEqual(adb.launch_calls, 3)
+
+    def test_wait_lobby_frozen_timeout_force_stops_and_relaunches_like_checkin(self) -> None:
+        """
+        Áp dụng đúng logic Điểm danh: chờ tải quá timeout (mặc định 180s = 3 phút) mà chưa vào được Sảnh
+        -> coi là game bị treo, chủ động `force_stop_app` đóng hẳn app rồi `launch_app` mở lại và vào Sảnh thành công!
+        """
+        self.assertEqual(MiningConfig().lobby_timeout_sec, 180.0)
+
+        class _FrozenADB(_DummyGuardADB):
+            def __init__(self) -> None:
+                super().__init__()
+                self.force_stop_calls = 0
+
+            def get_foreground_package(self, serial: str) -> str:
+                return "com.vng.playtogether"
+
+            def force_stop_app(self, serial: str, package: str) -> None:
+                self.force_stop_calls += 1
+
+        adb = _FrozenADB()
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5554",
+            config=MiningConfig(max_crash_restarts=2, lobby_timeout_sec=180.0),
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda s: time.sleep(0.05) if s >= 1.0 else None
+        wf._tap = lambda x, y: None
+        wf._handle_mining_popups = lambda fr: False
+        wf._dismiss_unexpected_popup_if_any = lambda fr: False
+        wf._ensure_hammer_equipped = lambda fr, force_slot_fallback=False: True
+        wf._capture_bgr = lambda check_crash=True: np.zeros((540, 960, 3), dtype=np.uint8)
+        # Lượt đầu giả lập game bị treo loading (không thấy phone); chỉ sau khi force_stop_app mở lại mới vào Sảnh!
+        wf._find_clear_phone = lambda fr: (
+            (vision.MatchResult(x=880, y=180, w=40, h=40, score=0.95, label="phone"), False)
+            if adb.force_stop_calls >= 1
+            else (None, False)
+        )
+
+        # Dùng timeout nhỏ (1.0s) trong test để chạy nhanh nhưng vẫn đi qua đúng luồng timeout -> force_stop -> launch!
+        ok = wf._wait_lobby_ready_after_relaunch(timeout_sec=1.0, max_frozen_restarts=2)
+        self.assertTrue(ok)
+        self.assertEqual(adb.force_stop_calls, 1)
+        self.assertEqual(adb.launch_calls, 1)
+
+    def test_mining_escalates_game_frozen_to_ldplayer_reboot_and_resumes(self) -> None:
+        """
+        Nếu `_wait_lobby_ready_after_relaunch` đã thử force-stop đủ lượt mà vẫn ném `_GameFrozen`,
+        `MiningWorkflow.run()` phải leo thang reboot sạch tab LDPlayer qua Watchdog rồi quay lại đập đá tiếp!
+        """
+        from workflows.harvest_flow import _GameFrozen
+
+        adb = _DummyGuardADB()
+        cfg = MiningConfig(
+            max_rocks=1,
+            max_crash_restarts=1,
+            auto_reboot_ram_percent=0.0,
+            auto_reboot_interval_min=0.0,
+            auto_recover_disconnect=True,
+        )
+        wf = MiningWorkflow(
+            adb=adb,
+            serial="emulator-5554",
+            config=cfg,
+            stop_event=threading.Event(),
+        )
+        wf._wait = lambda s: None
+        wf._ensure_game_foreground = lambda force_check=False: False
+        wf._state_teleport_zone = lambda zone: None
+
+        lobby_calls = {"n": 0}
+
+        def fake_wait_lobby(timeout_sec=180.0):
+            lobby_calls["n"] += 1
+            if lobby_calls["n"] == 1:
+                raise _GameFrozen("Chờ quá 180s chưa vào được Sảnh chính")
+            return True
+
+        wf._wait_lobby_ready_after_relaunch = fake_wait_lobby
+
+        search_calls = {"n": 0}
+
+        def fake_search():
+            search_calls["n"] += 1
+            if search_calls["n"] == 1:
+                # Lần đầu giả lập đang ở trạng thái cần chờ lobby (ví dụ vừa văng)
+                raise _GameFrozen("Chờ quá 180s chưa vào được Sảnh chính")
+            return vision.MatchResult(x=480, y=320, w=80, h=80, score=0.9, label="yolo_rock_hit")
+
+        def fake_mine(rock):
+            wf.summary.rocks_mined += 1
+
+        wf._state_search_rock = fake_search
+        wf._state_approach_and_mine = fake_mine
+
+        summary = wf.run()
+        self.assertEqual(summary.status, "Xong")
+        self.assertEqual(summary.rocks_mined, 1)
+        # Lần 1 _GameFrozen từ search -> reboot #1 -> fake_wait_lobby #1 lại _GameFrozen -> reboot #2 -> vào Sảnh -> đập xong!
+        self.assertEqual(adb.restart_calls, 2)
+        self.assertEqual(lobby_calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -168,6 +168,16 @@ ZONE_SPECS: Dict[str, Dict] = {
                 "x2": 49,
                 "y2": 218,
             },
+            {
+                "id": 6,
+                "code": "R6",
+                "name": "Cầu thang sau trường",
+                "short_name": "6. Cầu thang trường",
+                "x1": -88,
+                "y1": -28,
+                "x2": -57,
+                "y2": 12,
+            },
         ],
         # Luân phiên 2 chiều xoay vòng giữa các lượt để rà đều toàn map
         "rotation_orders": [
@@ -948,20 +958,28 @@ class RobotCoveragePlanner:
             self._last_respawn_sec[zone] = float(respawn_sec)
             visited_map = self._session_visited.setdefault(zone, {})
             done_map = self._session_completed_subzones.setdefault(zone, {})
-            # Tự động mở lại các khu đã quá thời gian hồi đá respawn_sec
+            # Chỉ mở lại lượt mới sau khi TẤT CẢ khu đã DONE VÀ quá respawn_sec tính từ mốc hoàn tất cả lượt
+            # (`max(done_map.values())`), tuyệt đối không để Khu 1..2 tự mở lại giữa chừng hoặc ngay lúc Khu 4 vừa xong
+            # khiến robot quay về Khu 1 mãi mà không trả None để đổi sang Zombie Virus!
             all_sids = set(spec.get("subzone_by_id", {}).keys())
             had_full_pass_done = bool(all_sids) and all(sid in done_map for sid in all_sids)
-            expired_sids = [sid for sid, dts in done_map.items() if (ts - dts) >= respawn_sec]
-            for sid in expired_sids:
-                done_map.pop(sid, None)
-                self._subzone_empty_sweeps.setdefault(zone, {}).pop(sid, None)
-            if had_full_pass_done and expired_sids and not done_map:
-                orders = spec.get("rotation_orders") or []
-                if orders:
-                    self._rotation_idx[zone] = (int(self._rotation_idx.get(zone, 0)) + 1) % len(orders)
-                stale_cells = [k for k, lv in visited_map.items() if (ts - lv) >= respawn_sec]
-                for k in stale_cells:
-                    visited_map.pop(k, None)
+            if had_full_pass_done:
+                pass_done_ts = max(done_map.values())
+                if (ts - pass_done_ts) >= respawn_sec:
+                    done_map.clear()
+                    self._subzone_empty_sweeps.setdefault(zone, {}).clear()
+                    orders = spec.get("rotation_orders") or []
+                    if orders:
+                        self._rotation_idx[zone] = (int(self._rotation_idx.get(zone, 0)) + 1) % len(orders)
+                    stale_cells = [k for k, lv in visited_map.items() if (ts - lv) >= respawn_sec]
+                    for k in stale_cells:
+                        visited_map.pop(k, None)
+            else:
+                safety_expire = max(respawn_sec * 3.0, 1800.0)
+                expired_sids = [sid for sid, dts in done_map.items() if (ts - dts) >= safety_expire]
+                for sid in expired_sids:
+                    done_map.pop(sid, None)
+                    self._subzone_empty_sweeps.setdefault(zone, {}).pop(sid, None)
             base_order = self._current_rotation_order(zone)
 
             # Nếu chưa có khu active và robot đang đứng sẵn trong 1 khu chưa DONE -> bắt đầu xoay vòng từ khu đó

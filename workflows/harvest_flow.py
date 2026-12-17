@@ -962,14 +962,14 @@ def dismiss_notification_permission(wf, frame: np.ndarray) -> bool:
     return True
 
 
-def wipe_and_redownload_game(wf) -> None:
+def wipe_and_redownload_game(wf, reason: str = "Acc bị HẠN CHẾ đăng nhập") -> None:
     """
     Thoát game -> xóa sạch dữ liệu game (pm clear) -> mở lại -> CHỜ tải dữ liệu xong tới khi hiện màn Login.
     Trong lúc tải KHÔNG áp dụng ngưỡng treo 3 phút (chỉ coi là treo nếu 5 phút màn hình đứng im hoàn toàn).
     `wf` là HarvestWorkflow hoặc CheckinWorkflow (dùng chung các tiện ích _log/_wait/_capture_bgr/_find).
     """
     pkg = wf.config.game_package or "com.vng.playtogether"
-    wf._log(f"Acc bị HẠN CHẾ đăng nhập -> thoát game, xóa sạch dữ liệu {pkg} rồi tải lại từ đầu...", level="warn")
+    wf._log(f"{reason} -> thoát game, xóa sạch dữ liệu {pkg} rồi tải lại từ đầu...", level="warn")
     try:
         wf.adb.force_stop_app(wf.serial, pkg)
     except Exception:
@@ -1591,9 +1591,10 @@ class HarvestWorkflow:
                         )
                         break
 
-                # CỔNG CÁCH LY PHIÊN (Session Isolation Guard):
-                # Tuyệt đối KHÔNG chuyển sang acc kế tiếp khi acc hiện tại chưa đăng xuất về màn hình Login!
-                # Tránh lỗi dây chuyền (acc sau chạy nhầm trên phiên acc cũ -> lỗi hàng loạt cả file CSV).
+                # CỔNG CHUYỂN PHIÊN AN TOÀN (Không bao giờ dừng cả danh sách chỉ vì 1 acc lỗi!):
+                # Nếu acc vừa chạy chưa về màn Login -> thử đăng xuất khẩn cấp; nếu vẫn kẹt thì tự tắt/mở lại game
+                # rồi thử đăng xuất thêm 1 lần nữa. Kể cả trường hợp xấu nhất vẫn ghi acc lỗi vào failed_accounts.csv
+                # và TIẾP TỤC chạy acc kế tiếp để treo qua đêm không bị gián đoạn!
                 if pos < self.total_acc and not self._last_account_logged_out:
                     st_before = prog.last_state or self.state.value
                     still_at_login = st_before in (
@@ -1607,26 +1608,28 @@ class HarvestWorkflow:
                             "tự động thử đăng xuất khẩn cấp trước khi sang acc tiếp theo...",
                             level="warn",
                         )
-                        try:
-                            emg_ok, emg_note = self._state_logout(prog)
-                        except _StoppedByUser:
-                            raise
-                        except Exception as emg_exc:
-                            emg_ok, emg_note = False, str(emg_exc)
-
+                        emg_ok, emg_note = self._recover_to_login_for_next_account(prog)
                         if emg_ok:
                             self._last_account_logged_out = True
                             self._log(
-                                "Đăng xuất khẩn cấp thành công (đã về màn Login) -> an toàn chạy tiếp acc kế tiếp!",
+                                "Đã đưa game về màn Login an toàn -> chạy tiếp acc kế tiếp!",
                                 level="ok",
                             )
                         else:
+                            if prog.status not in ("Lỗi", "Cần xử lý thủ công", "Bị hạn chế"):
+                                record_failed_account(
+                                    self.failed_accounts_csv,
+                                    username=acc.username,
+                                    password=acc.password,
+                                    status="LOI",
+                                    last_state=prog.last_state or self.state.value,
+                                    note=emg_note or prog.note or "Không thể đăng xuất sạch",
+                                )
                             self._log(
-                                f"KHÔNG THỂ đăng xuất acc '{acc.username}' về màn Login ({emg_note}) -> "
-                                "DỪNG vòng lặp CSV an toàn để tránh chạy nhầm / lỗi hàng loạt các acc còn lại!",
-                                level="error",
+                                f"Không thể đăng xuất sạch acc '{acc.username}' ({emg_note}) -> "
+                                f"đã lưu vào {os.path.basename(self.failed_accounts_csv)} và TIẾP TỤC chạy acc kế tiếp!",
+                                level="warn",
                             )
-                            break
 
                 # Tự động khởi động lại tab LDPlayer (quit + launch) giữa 2 acc để xả sạch RAM leak VirtualBox!
                 if pos < self.total_acc and self._last_account_logged_out:
@@ -3340,12 +3343,57 @@ class HarvestWorkflow:
         return harvested, planted, "; ".join(notes)
 
     # --- State 8: LOGOUT ---
+    def _is_at_login_screen(self, frame: np.ndarray) -> bool:
+        """Kiểm tra màn hình hiện tại đã ở khu vực Đăng nhập (Login / chọn phương thức / form ZingID)."""
+        return bool(
+            self._find(frame, "btn_login_account")
+            or self._find(frame, "btn_zing")
+            or self._find(frame, "zing_user_field")
+            or self._find(frame, "zing_pass_field")
+            or self._find(frame, "btn_zing_submit")
+        )
+
+    def _recover_to_login_for_next_account(self, prog: AccountProgress) -> Tuple[bool, str]:
+        """
+        Cố gắng đưa game về màn Login sạch trước khi chuyển sang acc kế tiếp:
+        1) Thử `_state_logout(prog)` trực tiếp (nhận diện cả màn Login / form ZingID).
+        2) Nếu vẫn không đăng xuất được -> thoát game, XÓA SẠCH DỮ LIỆU GAME (`pm clear` qua
+           `wipe_and_redownload_game`), mở lại và chờ tải về màn Login (bật `_intro_expected = True`).
+        Không bao giờ ném lỗi làm dừng chuỗi CSV (trừ `_StoppedByUser`).
+        """
+        try:
+            emg_ok, emg_note = self._state_logout(prog)
+        except _StoppedByUser:
+            raise
+        except Exception as emg_exc:
+            emg_ok, emg_note = False, str(emg_exc)
+        if emg_ok:
+            return True, ""
+
+        if not (hasattr(self.adb, "clear_app_data") and hasattr(self.adb, "launch_app")):
+            return False, emg_note
+
+        try:
+            wipe_and_redownload_game(
+                self,
+                reason=f"Acc '{self.current_username}' lỗi không đăng xuất được ({emg_note})",
+            )
+            self._intro_expected = True
+            return True, ""
+        except _StoppedByUser:
+            raise
+        except Exception as wipe_exc:
+            return False, f"{emg_note}; xóa data & tải lại game lỗi: {wipe_exc}"
+
     def _state_logout(self, prog: AccountProgress) -> Tuple[bool, str]:
         self._set_state(HarvestState.LOGOUT, prog)
 
-        # Nếu vốn đã ở sẵn màn hình Login -> trả về True ngay
+        # Nếu vốn đã ở sẵn màn hình Login / form ZingID -> thoát form nhẹ (nếu cần) rồi trả về True ngay
         init_frame = self._capture_bgr()
-        if self._find(init_frame, "btn_login_account") or self._find(init_frame, "btn_zing"):
+        if self._is_at_login_screen(init_frame):
+            if not (self._find(init_frame, "btn_login_account") or self._find(init_frame, "btn_zing")):
+                self.adb.keyevent(self.serial, "KEYCODE_BACK")
+                self._wait(0.6)
             self._log("Đã ở sẵn màn hình đăng nhập (LOGIN_PROMPT)", level="ok")
             return True, ""
 
@@ -3353,7 +3401,7 @@ class HarvestWorkflow:
         last_reason = "Không thể đăng xuất về màn hình Login"
         for attempt in range(1, 4):
             frame = self._capture_bgr()
-            if self._find(frame, "btn_login_account") or self._find(frame, "btn_zing"):
+            if self._is_at_login_screen(frame):
                 self._log("Đã quay về màn hình đăng nhập (LOGIN_PROMPT)", level="ok")
                 return True, ""
 
@@ -3369,7 +3417,7 @@ class HarvestWorkflow:
                         self.adb.keyevent(self.serial, "KEYCODE_BACK")
                         self._wait(0.75)
                     frame = self._capture_bgr()
-                    if self._find(frame, "btn_login_account") or self._find(frame, "btn_zing"):
+                    if self._is_at_login_screen(frame):
                         return True, ""
                     m_phone, phone_dimmed = self._find_clear_phone(frame)
                     if m_phone and not phone_dimmed:

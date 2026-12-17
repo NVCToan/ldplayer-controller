@@ -188,13 +188,17 @@
               <span class="material-symbols-outlined text-[15px]">grid_view</span>
               <span>Xếp cửa sổ LD</span>
             </button>
+            <button id="btn-clean-disk-c" onclick="cleanDriveCNow()" type="button" class="h-7 px-2.5 rounded-lg bg-surface-container-high text-amber-300 border border-amber-400/30 text-[11px] font-semibold hover:bg-amber-500/20 flex items-center gap-1 transition-colors" title="Dọn rác ổ C (LDPlayer .original.bak, Temp, pip, NVIDIA cache, Thùng rác) — tự động chạy khi ổ C báo đỏ < 10%">
+              <span class="material-symbols-outlined text-[15px]">cleaning_services</span>
+              <span>Dọn ổ C</span>
+            </button>
             <button onclick="confirmRestartTargetTab()" type="button" class="h-7 px-2.5 rounded-lg bg-surface-container-high text-error border border-error/30 text-[11px] font-semibold hover:bg-error-container hover:text-on-error-container flex items-center gap-1 transition-colors" title="Tắt hẳn và khởi động lại tab LDPlayer đang chọn để xả RAM / gỡ treo">
               <span class="material-symbols-outlined text-[15px]">restart_alt</span>
               <span>Reboot tab này</span>
             </button>
           </div>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-5 gap-2.5">
+        <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
           <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1">
             <div class="flex items-center justify-between text-[11px] text-outline">
               <span>RAM Windows</span>
@@ -202,6 +206,15 @@
             </div>
             <div class="w-full h-1.5 rounded-full bg-surface-container overflow-hidden">
               <div id="metric-ram-bar" class="h-full bg-secondary transition-all duration-300" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1" title="Tự động dọn rác khi ổ C trống dưới 10% (báo đỏ)">
+            <div class="flex items-center justify-between text-[11px] text-outline">
+              <span>Ổ C trống</span>
+              <span id="metric-disk-text" class="font-mono-code font-semibold text-secondary">-- GB</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-surface-container overflow-hidden">
+              <div id="metric-disk-bar" class="h-full bg-secondary transition-all duration-300" style="width: 0%"></div>
             </div>
           </div>
           <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex items-center justify-between">
@@ -761,8 +774,12 @@
           <input id="cfgb-max-rocks" type="number" min="0" max="10000" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
         </div>
         <div>
-          <label class="block text-[11px] text-on-surface-variant mb-1">Đổi khu nếu không thấy đá (giây)</label>
-          <input id="cfgb-zone-switch" type="number" min="15" max="600" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          <label class="block text-[11px] text-on-surface-variant mb-1" title="Thời gian tìm không thấy/không đập được đá ở khu Obby Race trước khi đổi sang Nhà Ma (tối thiểu 10s)">Đổi khu Obby Race (giây)</label>
+          <input id="cfgb-zone-switch-obby" type="number" min="10" max="600" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1" title="Khu Nhà Ma (Zombie Virus) ít đá hơn nên có thể đặt ngắn hơn (vd 25–35s) để về Obby nhanh">Đổi khu Nhà Ma / Zombie (giây)</label>
+          <input id="cfgb-zone-switch-zombie" type="number" min="10" max="600" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
         </div>
         <div>
           <label class="block text-[11px] text-on-surface-variant mb-1">Ô hotbar chứa búa (1-8, 0 = tắt)</label>
@@ -772,7 +789,7 @@
           <label class="block text-[11px] text-on-surface-variant mb-1">Thời gian tối đa đập 1 đá (giây)</label>
           <input id="cfgb-max-mine" type="number" min="8" max="120" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
         </div>
-        <div>
+        <div class="col-span-2">
           <label class="block text-[11px] text-on-surface-variant mb-1">Số lần đập hụt → bỏ qua đá giả</label>
           <input id="cfgb-max-miss" type="number" min="1" max="10" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
         </div>
@@ -798,6 +815,129 @@
       <div class="flex justify-end gap-2 pt-2">
         <button id="btn-cancel-b-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
         <button id="btn-save-b-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình B</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Cấu hình Chức năng C — Tự động Câu cá (AI Lọc bóng 5 Map) -->
+  <div id="config-c-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-xl p-5 flex flex-col gap-3.5 shadow-2xl max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng C — Tự động Câu cá (AI Lọc bóng)</h3>
+          <p class="text-[11px] text-on-surface-variant">Model ONNX ngoài trong <span class="font-mono-code">models/fishing/</span> • Canh chấm than '!' tốc độ cao • Tự sửa cần &amp; dọn popup 24/7</p>
+        </div>
+        <button id="btn-close-c-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
+          <span class="material-symbols-outlined">close</span>
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-3 text-[12px]">
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Model AI theo Map (<span class="font-mono-code">models/fishing/</span>)</label>
+          <select id="cfgfish-model" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface"></select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Ô hotbar chứa cần câu (1-8, 0 = tắt)</label>
+          <input id="cfgfish-rod-slot" type="number" min="0" max="8" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Hành động khi câu trúng cá</label>
+          <select id="cfgfish-catch-action" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface">
+            <option value="store">Bảo quản (Bấm nút xanh dương)</option>
+            <option value="sell_now">Bán ngay — Play Plus (Fallback Bảo quản)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Mục tiêu số cá (0 = vô hạn)</label>
+          <input id="cfgfish-max-fish" type="number" min="0" max="50000" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Ngưỡng tự tin AI lọc bóng (0.20–0.90)</label>
+          <input id="cfgfish-conf" type="number" step="0.05" min="0.15" max="0.95" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Nút Quăng cần X / Y (lúc rảnh)</label>
+          <div class="grid grid-cols-2 gap-1.5">
+            <input id="cfgfish-cx" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+            <input id="cfgfish-cy" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Nút Kéo cần X / Y (hình con cá)</label>
+          <div class="grid grid-cols-2 gap-1.5">
+            <input id="cfgfish-rx" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+            <input id="cfgfish-ry" type="number" class="w-full h-8 px-2 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] text-on-surface-variant mb-1">Chu kỳ xả RAM tab Câu cá (phút, 0=tắt)</label>
+          <input id="cfgfish-reboot-min" type="number" min="0" max="720" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
+        </div>
+        <div class="col-span-2 rounded-lg bg-surface-container-lowest border border-outline-variant/50 p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <span class="text-[12px] font-semibold text-amber-200">Tùy chọn Bán ngay / Giữ cá (áp dụng khi chọn 'Bán ngay P+')</span>
+            <div class="flex items-center gap-1 flex-wrap">
+              <button onclick="setFishingSellPreset('keep_vip')" type="button" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold">Giữ VIP / Tím / V.Miện / NEW</button>
+              <button onclick="setFishingSellPreset('sell_all')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-[10px] font-semibold">Bán tất cả</button>
+            </div>
+          </div>
+          <div class="text-[10px] text-outline">Tích màu muốn <strong class="text-lime-300">BÁN NGAY</strong> — bỏ tích màu nào sẽ tự động bấm <strong class="text-sky-300">Bảo quản (GIỮ LẠI)</strong>:</div>
+          <div id="cfgfish-sell-rarity-row" class="flex items-center gap-1.5 flex-wrap text-[11px] font-mono-code">
+            <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container border border-stone-400/35 cursor-pointer select-none">
+              <input type="checkbox" data-sell-rarity="white" class="w-3.5 h-3.5 accent-stone-300 cursor-pointer" />
+              <span class="w-2 h-2 rounded-full" style="background:#f5f2e8"></span><span class="text-stone-200">Trắng</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container border border-lime-400/35 cursor-pointer select-none">
+              <input type="checkbox" data-sell-rarity="green" class="w-3.5 h-3.5 accent-lime-400 cursor-pointer" />
+              <span class="w-2 h-2 rounded-full" style="background:#9ee060"></span><span class="text-lime-300">Xanh lá</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container border border-sky-400/35 cursor-pointer select-none">
+              <input type="checkbox" data-sell-rarity="blue" class="w-3.5 h-3.5 accent-sky-400 cursor-pointer" />
+              <span class="w-2 h-2 rounded-full" style="background:#4dbbd6"></span><span class="text-sky-300">Xanh dương</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container border border-fuchsia-400/35 cursor-pointer select-none">
+              <input type="checkbox" data-sell-rarity="purple" class="w-3.5 h-3.5 accent-fuchsia-400 cursor-pointer" />
+              <span class="w-2 h-2 rounded-full" style="background:#e592eb"></span><span class="text-fuchsia-300">Tím</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-indigo-500/15 border border-indigo-300/45 cursor-pointer select-none">
+              <input type="checkbox" data-sell-rarity="vvip" class="w-3.5 h-3.5 accent-indigo-300 cursor-pointer" />
+              <span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#99dcff,#a9b4ff,#f0abfc)"></span><span class="text-indigo-200">VVIP</span>
+            </label>
+          </div>
+          <div class="flex items-center gap-3 flex-wrap pt-1 border-t border-outline-variant/25 text-[11px]">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-keep-crown" type="checkbox" class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
+              <span class="text-amber-300 font-medium">Luôn giữ cá Vương miện</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-keep-new" type="checkbox" class="w-3.5 h-3.5 rounded accent-cyan-400 cursor-pointer" />
+              <span class="text-cyan-200 font-medium">Luôn giữ cá NEW</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-keep-record" type="checkbox" class="w-3.5 h-3.5 rounded accent-rose-400 cursor-pointer" />
+              <span class="text-rose-300 font-medium">Luôn giữ Kỷ lục mới (cá to)</span>
+            </label>
+          </div>
+        </div>
+        <div class="col-span-2 rounded-lg bg-surface-container-lowest border border-outline-variant/50 p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <label class="flex items-center gap-2 cursor-pointer select-none">
+              <input id="cfgfish-enable-filter" type="checkbox" class="w-4 h-4 rounded accent-cyan-400 cursor-pointer" />
+              <span class="text-[12px] font-semibold text-cyan-200">Bật AI Lọc bóng cá (Tích các loại bóng MUỐN GIỮ CÂU)</span>
+            </label>
+            <div class="flex items-center gap-1 flex-wrap">
+              <button onclick="setFishingShadowPreset('all')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-[10px] font-semibold">Chọn hết</button>
+              <button onclick="setFishingShadowPreset('big4')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-[10px] font-semibold">Bóng to ≥4</button>
+              <button onclick="setFishingShadowPreset('fins')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-[10px] font-semibold">Chỉ bóng vây</button>
+              <button onclick="setFishingShadowPreset('big4_fins')" type="button" class="px-2 py-0.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-[10px] font-semibold">To ≥4 + Vây</button>
+            </div>
+          </div>
+          <div id="cfgfish-shadow-grid" class="flex flex-col gap-1.5 text-[11px] font-mono-code"></div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="btn-cancel-c-modal" type="button" class="h-8 px-3 rounded-lg bg-surface-container-high text-on-surface-variant hover:text-on-surface text-[12px] font-medium">Hủy</button>
+        <button id="btn-save-c-modal" type="button" class="h-8 px-4 rounded-lg bg-primary-container text-on-primary-container text-[12px] font-semibold hover:bg-primary">Lưu cấu hình C</button>
       </div>
     </div>
   </div>
@@ -1083,6 +1223,20 @@
           ramTextEl.textContent = 'N/A';
         }
       }
+      const diskTextEl = document.getElementById('metric-disk-text');
+      const diskBarEl = document.getElementById('metric-disk-bar');
+      if (diskTextEl && diskBarEl && typeof sm.disk_free_gb === 'number') {
+        const freeGb = sm.disk_free_gb;
+        const usedPct = typeof sm.disk_used_percent === 'number' ? sm.disk_used_percent : 0;
+        const isRed = !!sm.disk_is_red;
+        const isWarn = !isRed && (sm.disk_free_percent || 100) < 15;
+        diskTextEl.textContent = `${freeGb.toFixed(1)} GB (${(sm.disk_free_percent || 0).toFixed(0)}%)`;
+        diskBarEl.style.width = `${Math.min(100, Math.max(0, usedPct))}%`;
+        const diskColor = isRed ? 'bg-error' : (isWarn ? 'bg-amber-400' : 'bg-secondary');
+        const diskTxtColor = isRed ? 'text-error' : (isWarn ? 'text-amber-300' : 'text-secondary');
+        diskTextEl.className = `font-mono-code font-semibold ${diskTxtColor}`;
+        diskBarEl.className = `h-full ${diskColor} transition-all duration-300`;
+      }
       const tabsTxt = document.getElementById('metric-tabs-text');
       if (tabsTxt) tabsTxt.textContent = `${sm.running_tabs || 0} / ${sm.online_tabs || 0} online`;
       const doneTxt = document.getElementById('metric-fleet-done');
@@ -1205,6 +1359,23 @@
       const mStat = state.mining_status || {};
       const mSum = mStat.summary || {};
       const mCfg = state.mining_config || {};
+      const fiStat = state.fishing_status || {};
+      const fiSum = fiStat.summary || {};
+      const fiCfg = state.fishing_config || {};
+      const fiModels = state.fishing_models || [];
+      const fiElapsedSec = (() => {
+        const base = Number(fiSum.elapsed_sec || 0);
+        if (fiSum.status === 'Đang chạy' && Number(fiSum.started_at || 0) > 0) {
+          return Math.max(base, Math.floor(Date.now() / 1000 - Number(fiSum.started_at)));
+        }
+        return Math.max(0, Math.floor(base));
+      })();
+      const fiClock = [
+        Math.floor(fiElapsedSec / 3600),
+        Math.floor((fiElapsedSec % 3600) / 60),
+        fiElapsedSec % 60,
+      ].map(v => String(v).padStart(2, '0')).join(':');
+      const fiRar = fiSum.rarity_counts || {};
       const grid = document.getElementById('feature-grid');
       const filtered = state.features.filter(f => {
         if (currentFilter === 'on') return f.enabled;
@@ -1217,6 +1388,7 @@
         const paused = !!f.paused && on;
         const isA = f.id === 'A';
         const isB = f.id === 'B';
+        const isC = f.id === 'C';
         const isCheckin = f.id === 'CHECKIN';
         const fsmBlock = isCheckin ? `
           <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1">
@@ -1329,6 +1501,95 @@
               </div>
             ` : ''}
           </div>
+        ` : isC ? `
+          <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+              <span class="text-outline">Trạng thái / Map:</span>
+              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-cyan-500/20 text-cyan-200' : 'bg-surface-container text-on-surface-variant'} font-semibold">${escapeHtml(fiSum.phase || fiStat.state || 'IDLE')} • ${escapeHtml(fiCfg.model_name || 'all')}</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-code text-[11px] pt-0.5">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-outline">Thời gian:</span>
+                <span id="fi-live-clock" class="${on ? 'text-cyan-200' : 'text-on-surface-variant'} font-semibold">${fiClock}</span>
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-outline">Đã lọc:</span>
+                <span class="text-amber-300 font-semibold">${fiSum.shadows_skipped || 0}</span>
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-outline">Thành công:</span>
+                <span class="text-secondary font-semibold">${fiSum.fish_caught || 0}${(fiSum.fish_sold || 0) > 0 ? ` <span class="text-[10px] text-lime-300/90">(Bán ${fiSum.fish_sold})</span>` : ''}</span>
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-outline">Thất bại:</span>
+                <span class="text-rose-300 font-semibold">${fiSum.fish_missed || 0}${(fiSum.repairs_done || 0) > 0 ? ` <span class="text-[10px] text-outline">• Sửa ${fiSum.repairs_done}</span>` : ''}</span>
+              </div>
+            </div>
+            <div class="grid grid-cols-6 gap-1 font-mono-code text-center pt-0.5">
+              <div title="Cá Trắng (nền kem)" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:#f5f2e8;color:#18181b">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-70">Trắng</div>
+                <div class="text-[12px] font-bold">${fiRar.white || 0}</div>
+              </div>
+              <div title="Cá Xanh lá" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:#9ee060;color:#14260a">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-75">Lá</div>
+                <div class="text-[12px] font-bold">${fiRar.green || 0}</div>
+              </div>
+              <div title="Cá Xanh dương" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:#4dbbd6;color:#06232b">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-75">Dương</div>
+                <div class="text-[12px] font-bold">${fiRar.blue || 0}</div>
+              </div>
+              <div title="Cá Tím (nền hồng tím)" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:#e592eb;color:#2e0b33">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-75">Tím</div>
+                <div class="text-[12px] font-bold">${fiRar.purple || 0}</div>
+              </div>
+              <div title="Cá VVIP (nền gradient xanh-tím-hồng)" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:linear-gradient(135deg,#99dcff,#a9b4ff,#f0abfc);color:#181236">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-80">VVIP</div>
+                <div class="text-[12px] font-bold">${fiRar.vvip || 0}</div>
+              </div>
+              <div title="Cá Vương miện" class="rounded py-1 px-0.5 leading-tight shadow-sm" style="background:#ffd400;color:#2b1e00">
+                <div class="text-[8px] font-semibold uppercase tracking-tight opacity-80">V.Miện</div>
+                <div class="text-[12px] font-bold">${fiSum.crown_caught || 0}</div>
+              </div>
+            </div>
+            ${fiSum.last_shadow ? `
+              <div class="flex items-center justify-between gap-2 font-mono-code text-[10px]">
+                <span class="text-outline">Bóng gần nhất:</span>
+                <span class="text-amber-300 font-semibold">${escapeHtml(fiSum.last_shadow)}</span>
+              </div>
+            ` : ''}
+            <div class="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/25">
+              <span class="text-[11px] text-on-surface-variant">Model Map:</span>
+              <select onchange="quickSetFishingModel(this.value)" class="h-6 px-2 rounded bg-surface-container border border-outline-variant/50 text-[11px] text-cyan-200 font-medium cursor-pointer">
+                ${(fiModels.length ? fiModels : [{name: fiCfg.model_name || 'all', label: fiCfg.model_name || 'all'}]).map(mm =>
+                  `<option value="${escapeHtml(mm.name)}" ${(fiCfg.model_name || 'all') === mm.name ? 'selected' : ''}>${escapeHtml(mm.label || mm.name)}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-1.5 cursor-pointer select-none">
+                <input type="checkbox" ${fiCfg.enable_shadow_filter !== false ? 'checked' : ''} onchange="quickToggleFishingFilter(this.checked)" class="w-3.5 h-3.5 rounded accent-cyan-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${fiCfg.enable_shadow_filter !== false ? 'text-cyan-200' : 'text-on-surface-variant'}">Lọc bóng AI (${(fiCfg.allowed_shadows || []).length}/21)</span>
+              </label>
+              <div class="flex items-center gap-1">
+                <select onchange="quickSetFishingCatchAction(this.value)" class="h-6 px-2 rounded bg-surface-container border border-outline-variant/50 text-[10px] text-on-surface cursor-pointer">
+                  <option value="store" ${(fiCfg.catch_action || 'store') !== 'sell_now' ? 'selected' : ''}>Bảo quản</option>
+                  <option value="sell_now" ${fiCfg.catch_action === 'sell_now' ? 'selected' : ''}>Bán ngay (P+)</option>
+                </select>
+                ${fiCfg.catch_action === 'sell_now' ? `<button onclick="openConfigModal('C')" type="button" title="Chọn loại cá muốn bán hoặc giữ lại" class="h-6 px-2 rounded bg-amber-500/20 border border-amber-400/45 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold">Lọc bán</button>` : ''}
+              </div>
+            </div>
+            ${fiCfg.catch_action === 'sell_now' ? (() => {
+              const rLabels = { white: 'Trắng', green: 'Lá', blue: 'Dương', purple: 'Tím', vvip: 'VVIP' };
+              const allK = ['white', 'green', 'blue', 'purple', 'vvip'];
+              const sellSet = new Set(Array.isArray(fiCfg.sell_rarities) ? fiCfg.sell_rarities : allK);
+              const keepList = allK.filter(k => !sellSet.has(k)).map(k => rLabels[k]);
+              if (fiCfg.keep_crown) keepList.push('V.Miện');
+              if (fiCfg.keep_new) keepList.push('NEW');
+              if (fiCfg.keep_new_record) keepList.push('Kỷ lục');
+              const keepTxt = keepList.length ? `Giữ: ${keepList.join(', ')}` : 'Bán tất cả (tự xác nhận 2 bước)';
+              return `<div class="font-mono-code text-[10px] text-amber-200/90 truncate" title="${escapeHtml(keepTxt)}">${escapeHtml(keepTxt)}</div>`;
+            })() : ''}
+          </div>
         ` : '';
 
         const metaFooter = isCheckin
@@ -1336,8 +1597,10 @@
           : isA
             ? `Joystick (${state.harvest_config.joystick_x}, ${state.harvest_config.joystick_y}) • Ngưỡng ${state.harvest_config.match_threshold}${(state.harvest_config.min_account_duration_sec || 0) > 0 ? ` • Tối thiểu ${(state.harvest_config.min_account_duration_sec / 60).toFixed(1).replace(/\.0$/, '')}p/acc` : ''}`
             : isB
-              ? `Đập (${mCfg.hit_x ?? 763}, ${mCfg.hit_y ?? 336}) • Búa ô #${mCfg.hammer_slot ?? 1} • Mẫu Đá ${state.templates_mining_ready || 0}/${state.templates_mining_total || 4}`
-              : (f.action_type === 'tap' ? `Tap (${f.tap_x}, ${f.tap_y})` : f.keycode);
+              ? `Obby ${Math.round(mCfg.effective_zone_switch_obby ?? mCfg.zone_switch_sec_obby ?? mCfg.zone_switch_sec ?? 60)}s / Nhà Ma ${Math.round(mCfg.effective_zone_switch_zombie ?? mCfg.zone_switch_sec_zombie ?? mCfg.zone_switch_sec ?? 30)}s • Búa #${mCfg.hammer_slot ?? 1}`
+              : isC
+                ? `Quăng (${fiCfg.cast_x ?? 763}, ${fiCfg.cast_y ?? 336}) • Kéo (${fiCfg.reel_x ?? 845}, ${fiCfg.reel_y ?? 424}) • Cần ô #${fiCfg.rod_slot ?? 2}`
+                : (f.action_type === 'tap' ? `Tap (${f.tap_x}, ${f.tap_y})` : f.keycode);
 
         return `
           <article class="bg-surface-container border ${paused ? 'border-amber-400/70' : (on ? 'border-secondary/50' : 'border-outline-variant/40')} rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors hover:bg-surface-container-high/80">
@@ -1359,7 +1622,7 @@
                 </div>
               </div>
               <div class="flex items-center gap-2 shrink-0">
-                ${(on && (isA || isB || isCheckin)) ? `
+                ${(on && (isA || isB || isC || isCheckin)) ? `
                   <button onclick="pauseFeature('${escapeHtml(f.id)}')" type="button"
                     class="h-7 px-2.5 rounded-lg ${paused ? 'bg-secondary text-on-secondary hover:bg-secondary/90' : 'bg-amber-500/20 border border-amber-400/50 text-amber-300 hover:bg-amber-500/30'} text-[11px] font-semibold flex items-center gap-1 transition-colors">
                     <span class="material-symbols-outlined text-[15px]">${paused ? 'play_arrow' : 'pause'}</span>
@@ -1383,7 +1646,7 @@
                 <span class="text-[12px] text-on-surface-variant">${escapeHtml(f.param_unit)}</span>
               </div>
               <span class="font-mono-code text-[11px] ${on ? 'text-secondary' : 'text-on-surface-variant'} truncate">
-                ${!isA && !isB && !isCheckin && f.run_count > 0 ? `Đã chạy: ${f.run_count} lần` : escapeHtml(f.last_run)}
+                ${!isA && !isB && !isC && !isCheckin && f.run_count > 0 ? `Đã chạy: ${f.run_count} lần` : escapeHtml(f.last_run)}
               </span>
             </div>
 
@@ -1664,12 +1927,34 @@
       }
     }
 
-    async function refreshState() {
+    let lastStateHash = '';
+    function tickFishingClockOnly() {
+      const el = document.getElementById('fi-live-clock');
+      if (!el || !appState) return;
+      const fiSum = (appState.fishing_status && appState.fishing_status.summary) || {};
+      if (fiSum.status === 'Đang chạy' && Number(fiSum.started_at || 0) > 0) {
+        const sec = Math.max(Number(fiSum.elapsed_sec || 0), Math.floor(Date.now() / 1000 - Number(fiSum.started_at)));
+        el.textContent = [Math.floor(sec / 3600), Math.floor((sec % 3600) / 60), sec % 60]
+          .map(v => String(v).padStart(2, '0')).join(':');
+      }
+    }
+
+    async function refreshState(force = false) {
+      if (!force && document.hidden) return;
       try {
-        const state = await api('/api/state');
+        const url = (!force && lastStateHash) ? `/api/state?hash=${encodeURIComponent(lastStateHash)}` : '/api/state';
+        const state = await api(url);
+        if (state && state.unchanged) {
+          tickFishingClockOnly();
+          return;
+        }
+        if (state && state.state_hash) lastStateHash = state.state_hash;
         renderState(state);
       } catch (e) {}
     }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshState(true);
+    });
 
     async function scanTabs() {
       const state = await api('/api/scan', 'POST', {});
@@ -1788,6 +2073,26 @@
       const sm = (appState && appState.system_metrics) || {};
       const allPaused = (sm.running_tabs || 0) > 0 && (sm.paused_tabs || 0) >= (sm.running_tabs || 0);
       await runFleetAction(allPaused ? 'resume_all' : 'pause_all');
+    }
+
+    async function cleanDriveCNow() {
+      const btn = document.getElementById('btn-clean-disk-c');
+      if (btn) btn.disabled = true;
+      showToast('Đang dọn rác ổ C (LDPlayer .bak, Temp, pip, NVIDIA, Thùng rác)...', 'info');
+      try {
+        const res = await api('/api/system/clean-disk', 'POST', {});
+        if (res.state) renderState(res.state);
+        if (res.ok) {
+          showToast(
+            `Đã dọn ổ C: giải phóng +${(res.freed_gb || 0).toFixed(2)} GB (còn trống ${(res.after_free_gb || 0).toFixed(1)} GB)!`,
+            'ok'
+          );
+        } else {
+          showToast(res.error || 'Dọn ổ C gặp lỗi.', 'error');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function confirmRestartTargetTab() {
@@ -2418,10 +2723,14 @@
 
       if (id === 'B') {
         const m = appState.mining_config || {};
+        const fallbackBase = m.zone_switch_sec ?? 60;
+        const obbySec = (m.zone_switch_sec_obby && m.zone_switch_sec_obby > 0) ? m.zone_switch_sec_obby : fallbackBase;
+        const zombieSec = (m.zone_switch_sec_zombie && m.zone_switch_sec_zombie > 0) ? m.zone_switch_sec_zombie : Math.max(15, Math.round(fallbackBase * 0.5));
         document.getElementById('cfgb-nav-mode').value = m.nav_mode || 'robot';
         document.getElementById('cfgb-start-zone').value = m.start_zone || 'OBBY_RACE';
         document.getElementById('cfgb-max-rocks').value = m.max_rocks ?? 0;
-        document.getElementById('cfgb-zone-switch').value = m.zone_switch_sec ?? 45;
+        document.getElementById('cfgb-zone-switch-obby').value = obbySec;
+        document.getElementById('cfgb-zone-switch-zombie').value = zombieSec;
         document.getElementById('cfgb-hammer-slot').value = m.hammer_slot ?? 1;
         document.getElementById('cfgb-max-mine').value = m.max_mine_sec ?? 28;
         document.getElementById('cfgb-max-miss').value = m.max_miss_retries ?? 3;
@@ -2431,6 +2740,35 @@
         document.getElementById('cfgb-jy').value = m.joystick_y ?? 403;
         document.getElementById('cfgb-reboot-min').value = m.auto_reboot_interval_min ?? 360;
         document.getElementById('config-b-modal').classList.remove('hidden');
+        return;
+      }
+
+      if (id === 'C') {
+        const fi = appState.fishing_config || {};
+        const models = appState.fishing_models || [];
+        const sel = document.getElementById('cfgfish-model');
+        const list = models.length ? models : [{ name: fi.model_name || 'all', label: fi.model_name || 'all' }];
+        sel.innerHTML = list.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.label || m.name)}${m.size_mb ? ` (${m.size_mb} MB)` : ''}</option>`).join('');
+        sel.value = fi.model_name || list[0].name;
+        document.getElementById('cfgfish-rod-slot').value = fi.rod_slot ?? 2;
+        document.getElementById('cfgfish-catch-action').value = fi.catch_action || 'store';
+        document.getElementById('cfgfish-max-fish').value = fi.max_fish ?? 0;
+        document.getElementById('cfgfish-conf').value = fi.shadow_conf ?? 0.45;
+        document.getElementById('cfgfish-cx').value = fi.cast_x ?? 763;
+        document.getElementById('cfgfish-cy').value = fi.cast_y ?? 336;
+        document.getElementById('cfgfish-rx').value = fi.reel_x ?? 845;
+        document.getElementById('cfgfish-ry').value = fi.reel_y ?? 424;
+        document.getElementById('cfgfish-reboot-min').value = fi.auto_reboot_interval_min ?? 360;
+        document.getElementById('cfgfish-enable-filter').checked = fi.enable_shadow_filter !== false;
+        const sellRar = new Set(Array.isArray(fi.sell_rarities) ? fi.sell_rarities : ['white', 'green', 'blue', 'purple', 'vvip']);
+        document.querySelectorAll('#cfgfish-sell-rarity-row input[data-sell-rarity]').forEach(el => {
+          el.checked = sellRar.has(el.getAttribute('data-sell-rarity'));
+        });
+        document.getElementById('cfgfish-keep-crown').checked = !!fi.keep_crown;
+        document.getElementById('cfgfish-keep-new').checked = !!fi.keep_new;
+        document.getElementById('cfgfish-keep-record').checked = !!fi.keep_new_record;
+        renderFishingShadowCheckboxes(fi.allowed_shadows || (appState.fishing_shadow_classes || []));
+        document.getElementById('config-c-modal').classList.remove('hidden');
         return;
       }
 
@@ -2483,12 +2821,16 @@
     document.getElementById('btn-close-b-modal').onclick = closeConfigBModal;
     document.getElementById('btn-cancel-b-modal').onclick = closeConfigBModal;
     document.getElementById('btn-save-b-modal').onclick = async () => {
+      const obbySec = Math.max(10, parseFloat(document.getElementById('cfgb-zone-switch-obby').value) || 60);
+      const zombieSec = Math.max(10, parseFloat(document.getElementById('cfgb-zone-switch-zombie').value) || 30);
       const res = await api('/api/feature/config', 'POST', {
         id: 'B',
         nav_mode: document.getElementById('cfgb-nav-mode').value,
         start_zone: document.getElementById('cfgb-start-zone').value,
         max_rocks: parseInt(document.getElementById('cfgb-max-rocks').value, 10) || 0,
-        zone_switch_sec: parseFloat(document.getElementById('cfgb-zone-switch').value) || 45,
+        zone_switch_sec: obbySec,
+        zone_switch_sec_obby: obbySec,
+        zone_switch_sec_zombie: zombieSec,
         hammer_slot: parseInt(document.getElementById('cfgb-hammer-slot').value, 10) || 0,
         max_mine_sec: parseFloat(document.getElementById('cfgb-max-mine').value) || 28,
         max_miss_retries: parseInt(document.getElementById('cfgb-max-miss').value, 10) || 3,
@@ -2501,6 +2843,102 @@
       if (res.state) renderState(res.state);
       closeConfigBModal();
       showToast('Đã lưu cấu hình Chức năng B (Đập đá) vào data/config.json', 'ok');
+    };
+
+    function renderFishingShadowCheckboxes(selectedList) {
+      const selSet = new Set((selectedList || []).map(s => String(s).toLowerCase()));
+      const groups = [
+        { title: 'Thường (1–7):', items: ['shadow-1','shadow-2','shadow-3','shadow-4','shadow-5','shadow-6','shadow-7'], color: 'accent-cyan-400' },
+        { title: 'Có vây (s1–s7):', items: ['shadow-s1','shadow-s2','shadow-s3','shadow-s4','shadow-s5','shadow-s6','shadow-s7'], color: 'accent-amber-400' },
+        { title: 'Đặc biệt (m1–m7):', items: ['shadow-m1','shadow-m2','shadow-m3','shadow-m4','shadow-m5','shadow-m6','shadow-m7'], color: 'accent-fuchsia-400' },
+      ];
+      const box = document.getElementById('cfgfish-shadow-grid');
+      box.innerHTML = groups.map(g => `
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="w-28 text-[10px] text-outline shrink-0">${g.title}</span>
+          ${g.items.map(cls => {
+            const shortLbl = cls.replace('shadow-', '');
+            return `<label class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-container border border-outline-variant/40 cursor-pointer select-none">
+              <input type="checkbox" data-fish-shadow="${cls}" ${selSet.has(cls) ? 'checked' : ''} class="w-3 h-3 ${g.color} cursor-pointer" />
+              <span>${shortLbl}</span>
+            </label>`;
+          }).join('')}
+        </div>
+      `).join('');
+    }
+
+    function setFishingSellPreset(preset) {
+      const keepVip = preset === 'keep_vip';
+      const sellSet = new Set(keepVip ? ['white', 'green', 'blue'] : ['white', 'green', 'blue', 'purple', 'vvip']);
+      document.querySelectorAll('#cfgfish-sell-rarity-row input[data-sell-rarity]').forEach(el => {
+        el.checked = sellSet.has(el.getAttribute('data-sell-rarity'));
+      });
+      document.getElementById('cfgfish-keep-crown').checked = keepVip;
+      document.getElementById('cfgfish-keep-new').checked = keepVip;
+      document.getElementById('cfgfish-keep-record').checked = false;
+    }
+
+    function setFishingShadowPreset(preset) {
+      const all = ['shadow-1','shadow-2','shadow-3','shadow-4','shadow-5','shadow-6','shadow-7',
+                   'shadow-s1','shadow-s2','shadow-s3','shadow-s4','shadow-s5','shadow-s6','shadow-s7',
+                   'shadow-m1','shadow-m2','shadow-m3','shadow-m4','shadow-m5','shadow-m6','shadow-m7'];
+      let pick = all;
+      if (preset === 'big4') pick = all.filter(s => /[4567]$/.test(s));
+      else if (preset === 'fins') pick = all.filter(s => s.startsWith('shadow-s'));
+      else if (preset === 'big4_fins') pick = all.filter(s => s.startsWith('shadow-s') || /[4567]$/.test(s));
+      renderFishingShadowCheckboxes(pick);
+    }
+
+    async function quickSetFishingModel(modelName) {
+      const res = await api('/api/feature/config', 'POST', { id: 'C', model_name: modelName });
+      if (res.state) renderState(res.state);
+      showToast(`Đã chọn model AI Câu cá: ${modelName}`, 'ok');
+    }
+
+    async function quickToggleFishingFilter(enabled) {
+      const res = await api('/api/feature/config', 'POST', { id: 'C', enable_shadow_filter: !!enabled });
+      if (res.state) renderState(res.state);
+    }
+
+    async function quickSetFishingCatchAction(action) {
+      const res = await api('/api/feature/config', 'POST', { id: 'C', catch_action: action });
+      if (res.state) renderState(res.state);
+    }
+
+    const closeConfigCModal = () => document.getElementById('config-c-modal').classList.add('hidden');
+    document.getElementById('btn-close-c-modal').onclick = closeConfigCModal;
+    document.getElementById('btn-cancel-c-modal').onclick = closeConfigCModal;
+    document.getElementById('btn-save-c-modal').onclick = async () => {
+      const checkedShadows = Array.from(document.querySelectorAll('#cfgfish-shadow-grid input[data-fish-shadow]:checked'))
+        .map(el => el.getAttribute('data-fish-shadow'));
+      if (!checkedShadows.length) {
+        showToast('Hãy chọn ít nhất 1 loại bóng cá muốn giữ!', 'error');
+        return;
+      }
+      const checkedSellRarities = Array.from(document.querySelectorAll('#cfgfish-sell-rarity-row input[data-sell-rarity]:checked'))
+        .map(el => el.getAttribute('data-sell-rarity'));
+      const res = await api('/api/feature/config', 'POST', {
+        id: 'C',
+        model_name: document.getElementById('cfgfish-model').value,
+        rod_slot: parseInt(document.getElementById('cfgfish-rod-slot').value, 10) || 0,
+        catch_action: document.getElementById('cfgfish-catch-action').value,
+        sell_rarities: checkedSellRarities,
+        keep_crown: document.getElementById('cfgfish-keep-crown').checked,
+        keep_new: document.getElementById('cfgfish-keep-new').checked,
+        keep_new_record: document.getElementById('cfgfish-keep-record').checked,
+        max_fish: parseInt(document.getElementById('cfgfish-max-fish').value, 10) || 0,
+        shadow_conf: parseFloat(document.getElementById('cfgfish-conf').value) || 0.45,
+        cast_x: parseInt(document.getElementById('cfgfish-cx').value, 10) || 763,
+        cast_y: parseInt(document.getElementById('cfgfish-cy').value, 10) || 336,
+        reel_x: parseInt(document.getElementById('cfgfish-rx').value, 10) || 845,
+        reel_y: parseInt(document.getElementById('cfgfish-ry').value, 10) || 424,
+        auto_reboot_interval_min: Math.max(0, parseFloat(document.getElementById('cfgfish-reboot-min').value) || 0),
+        enable_shadow_filter: document.getElementById('cfgfish-enable-filter').checked,
+        allowed_shadows: checkedShadows,
+      });
+      if (res.state) renderState(res.state);
+      closeConfigCModal();
+      showToast('Đã lưu cấu hình Chức năng C (Câu cá) vào data/config.json', 'ok');
     };
     document.getElementById('btn-close-a-modal').onclick = closeConfigAModal;
     document.getElementById('btn-cancel-a-modal').onclick = closeConfigAModal;
@@ -2648,11 +3086,12 @@
       if (res.state) renderState(res.state);
     };
 
-    // Init & live polling
-    refreshState().then(() => {
+    // Init & live polling (delta-hash: gần như 0% CPU WebView2 khi không đổi trạng thái / thu nhỏ cửa sổ)
+    refreshState(true).then(() => {
       if (appState && appState.target_serial) capturePreview();
     });
-    setInterval(refreshState, 1500);
+    setInterval(() => refreshState(false), 1500);
+    setInterval(tickFishingClockOnly, 1000);
   </script>
 </body>
 </html>

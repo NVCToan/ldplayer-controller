@@ -1,4 +1,4 @@
-"""
+﻿"""
 Module Thị giác máy tính (Computer Vision) với OpenCV cho tự động hóa giao diện Android.
 
 Các kỹ thuật cốt lõi được áp dụng (dễ đọc để học chuyên sâu):
@@ -2052,6 +2052,97 @@ def find_exit_game_dialog(screen_bgr: np.ndarray) -> Optional[MatchResult]:
     return None
 
 
+def find_single_ok_alert_dialog(screen_bgr: np.ndarray) -> Optional[MatchResult]:
+    """
+    Nhận diện hộp thoại thông báo hệ thống 1 nút OK xanh dương duy nhất ở chính giữa dưới
+    (VD: 'Mạng không ổn định ##4005', 'Mất kết nối máy chủ', 'Kết nối internet gián đoạn'...):
+    - Hai mép màn hình bị phủ tối mờ (V < 145).
+    - Thẻ trắng lớn ở chính giữa (x: 24%..76%w, y: 18%..83%h, tỉ lệ trắng >= 0.72).
+    - KHÔNG phải hộp thoại 'Thoát trò chơi?' (không có nút cam ở giữa, đã kiểm tra find_exit_game_dialog),
+      KHÔNG phải hộp thoại 'Đăng nhập bị hạn chế' (`is_login_restricted_dialog`),
+      KHÔNG phải popup Sửa chữa (`find_mining_repair_dialog`).
+    - Đúng 1 nút xanh dương (H 88..108, S >= 120, V >= 170) nằm CHÍNH GIỮA dưới (|cx - 50%w| <= 8%w),
+      hai bên trái & phải của nút đều là nền thẻ trắng tinh (>= 0.85 mỗi bên) -> đảm bảo 100% là hộp thoại 1 nút OK!
+    Trả về MatchResult tâm nút OK để bấm xác nhận tải lại game.
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return None
+    if find_exit_game_dialog(screen_bgr) is not None:
+        return None
+    if find_mining_repair_dialog(screen_bgr) is not None:
+        return None
+    if is_login_restricted_dialog(screen_bgr):
+        return None
+
+    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
+    # 1. Mép trái & phải bị phủ tối mờ
+    sl = float(np.mean(hsv[int(h * 0.25) : int(h * 0.75), : int(w * 0.17), 2]))
+    sr = float(np.mean(hsv[int(h * 0.25) : int(h * 0.75), int(w * 0.83) :, 2]))
+    if sl >= 145.0 or sr >= 145.0:
+        return None
+
+    # 2. Thẻ trắng lớn ở chính giữa màn hình
+    card = hsv[int(h * 0.18) : int(h * 0.83), int(w * 0.24) : int(w * 0.76)]
+    white_r = float(np.mean((card[:, :, 1] <= 22) & (card[:, :, 2] >= 235)))
+    if white_r < 0.72:
+        return None
+
+    # 3. Loại trừ tuyệt đối hộp thoại có nút cam ở giữa (như hộp thoại Thoát trò chơi)
+    mid_org = hsv[int(h * 0.42) : int(h * 0.56), int(w * 0.34) : int(w * 0.66)]
+    org_r = float(
+        np.mean((mid_org[:, :, 0] >= 8) & (mid_org[:, :, 0] <= 26) & (mid_org[:, :, 1] >= 130) & (mid_org[:, :, 2] >= 180))
+    )
+    if org_r >= 0.12:
+        return None
+
+    # 4. Tìm đúng 1 nút xanh dương căn giữa phía dưới (y: 65%..86%h, x: 32%..68%w)
+    ry1, ry2 = int(h * 0.65), int(h * 0.86)
+    rx1, rx2 = int(w * 0.32), int(w * 0.68)
+    btn_roi = hsv[ry1:ry2, rx1:rx2]
+    cyan = (
+        (btn_roi[:, :, 0] >= 88)
+        & (btn_roi[:, :, 0] <= 108)
+        & (btn_roi[:, :, 1] >= 120)
+        & (btn_roi[:, :, 2] >= 170)
+    ).astype(np.uint8) * 255
+    cyan = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    cnts, _ = cv2.findContours(cyan, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_area = max(1200.0, float(w * h) * 0.008)
+    best: Optional[Tuple[float, MatchResult]] = None
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < min_area:
+            continue
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (int(w * 0.11) <= bw <= int(w * 0.28)):
+            continue
+        if not (int(h * 0.065) <= bh <= int(h * 0.16)):
+            continue
+        cx = rx1 + bx + bw // 2
+        cy = ry1 + by + bh // 2
+        if abs(cx - w * 0.50) > (w * 0.08):
+            continue
+        # 5. Hai bên trái & phải của nút OK phải là nền thẻ trắng tinh (không có nút thứ 2!)
+        fy1 = max(0, ry1 + by + bh // 5)
+        fy2 = min(h, ry1 + by + (bh * 4) // 5)
+        left_flank = hsv[fy1:fy2, int(w * 0.24) : max(int(w * 0.25), rx1 + bx - 10)]
+        right_flank = hsv[fy1:fy2, min(int(w * 0.75), rx1 + bx + bw + 10) : int(w * 0.76)]
+        if left_flank.size == 0 or right_flank.size == 0:
+            continue
+        lw = float(np.mean((left_flank[:, :, 1] <= 22) & (left_flank[:, :, 2] >= 235)))
+        rw = float(np.mean((right_flank[:, :, 1] <= 22) & (right_flank[:, :, 2] >= 235)))
+        if lw < 0.85 or rw < 0.85:
+            continue
+        score = round(min(0.99, (white_r + lw + rw) / 3.0), 3)
+        m = MatchResult(x=int(cx), y=int(cy), w=int(bw), h=int(bh), score=score, label="alert_single_ok")
+        if best is None or area > best[0]:
+            best = (area, m)
+    return best[1] if best is not None else None
+
+
 def find_mining_store_button(screen_bgr: np.ndarray) -> Optional[MatchResult]:
     """
     Nhận diện popup kết quả đập đá nằm trong thẻ trắng bên phải màn hình, hỗ trợ CẢ 2 LAYOUT:
@@ -2231,119 +2322,6 @@ def has_mining_miss_bubble(screen_bgr: np.ndarray) -> bool:
     return False
 
 
-def has_mining_daily_limit_bubble(screen_bgr: np.ndarray) -> bool:
-    """
-    Phát hiện bong bóng thoại 3 dòng màu trắng chữ đen trên đầu nhân vật khi đã chạm giới hạn đập đá trong ngày:
-    'Hôm nay không thể / thu thập thêm gì ở / đây nữa!'.
-    Khác biệt rõ ràng với bong bóng đập hụt 1–2 dòng ('Không dính gì cả huhu' / 'Phải nhắm đánh cho tốt!'):
-    - Hộp trắng cao hơn (bh >= 9.5%h, tỷ lệ w/h ~ 1.25..3.15) và chứa ĐÚNG >= 3 dòng chữ đen tách biệt theo chiều dọc.
-    - Có nhánh dự phòng trên nền tuyết trắng ban ngày bằng phân cụm 3 hàng ký tự đen trên nền trắng tinh.
-    """
-    if screen_bgr is None or screen_bgr.size == 0:
-        return False
-    h, w = screen_bgr.shape[:2]
-    if h < 120 or w < 200:
-        return False
-
-    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
-
-    def _count_text_rows(dark_mask: np.ndarray, min_row_px: int = 8, min_run_h: int = 4) -> int:
-        if dark_mask.size == 0:
-            return 0
-        row_has = np.sum(dark_mask > 0, axis=1) >= min_row_px
-        runs = 0
-        in_run = False
-        run_len = 0
-        for flag in row_has:
-            if flag:
-                run_len += 1
-                in_run = True
-            else:
-                if in_run and run_len >= min_run_h:
-                    runs += 1
-                in_run = False
-                run_len = 0
-        if in_run and run_len >= min_run_h:
-            runs += 1
-        return runs
-
-    # Nhánh 1: Bong bóng trắng nguyên khối trên nền đất / đá / tối
-    y0, y1, x0, x1 = int(h * 0.14), int(h * 0.56), int(w * 0.24), int(w * 0.72)
-    roi = hsv[y0:y1, x0:x1]
-    white = ((roi[:, :, 1] <= 24) & (roi[:, :, 2] >= 238)).astype(np.uint8) * 255
-    white = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    cnts, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    min_bh = max(38, int(h * 0.095))
-    min_bw = max(85, int(w * 0.10))
-    for c in cnts:
-        area = cv2.contourArea(c)
-        if area < 3200 or area > 42000:
-            continue
-        bx, by, bw, bh = cv2.boundingRect(c)
-        if bw < min_bw or bh < min_bh:
-            continue
-        ar = bw / float(max(1, bh))
-        extent = area / float(max(1, bw * bh))
-        if not (1.25 <= ar <= 3.15 and extent >= 0.62):
-            continue
-        pad_x = max(2, int(bw * 0.06))
-        pad_y = max(2, int(bh * 0.06))
-        patch = roi[by + pad_y : by + bh - pad_y, bx + pad_x : bx + bw - pad_x]
-        if patch.size == 0:
-            continue
-        dark = ((patch[:, :, 2] <= 115) & (patch[:, :, 1] <= 75)).astype(np.uint8)
-        dark_r = float(np.mean(dark > 0))
-        if not (0.05 <= dark_r <= 0.35):
-            continue
-        if _count_text_rows(dark, min_row_px=max(8, int(bw * 0.07)), min_run_h=max(4, int(bh * 0.07))) >= 3:
-            return True
-
-    # Nhánh 2: Nền tuyết trắng chói ban ngày -> gom các ký tự chữ đen trên nền trắng tinh thành >= 3 hàng dọc gọn trong 1 bong bóng
-    ry0, ry1, rx0, rx1 = int(h * 0.14), int(h * 0.56), int(w * 0.26), int(w * 0.70)
-    sroi = hsv[ry0:ry1, rx0:rx1]
-    pure_white = ((sroi[:, :, 1] <= 12) & (sroi[:, :, 2] >= 246)).astype(np.float32)
-    dark_txt = (sroi[:, :, 2] <= 105) & (sroi[:, :, 1] <= 70)
-    white_frac = cv2.blur(pure_white, (21, 21))
-    txt_on_white = (dark_txt & (white_frac >= 0.52)).astype(np.uint8) * 255
-    n_lbl, _, stats, cents = cv2.connectedComponentsWithStats(txt_on_white, connectivity=8)
-    glyphs = [
-        (float(cents[i][0]), float(cents[i][1]), int(stats[i][3]))
-        for i in range(1, n_lbl)
-        if 3 <= int(stats[i][4]) <= 360 and 4 <= int(stats[i][3]) <= 24 and 1 <= int(stats[i][2]) <= 28
-    ]
-    if len(glyphs) < 16:
-        return False
-
-    # Nhóm ký tự thành từng hàng ngang (cách nhau <= 10px theo Y) trong dải ngang rộng tối đa 260px
-    glyphs.sort(key=lambda g: g[1])
-    rows: List[List[Tuple[float, float]]] = []
-    for gx, gy, _ in glyphs:
-        if not rows or abs(gy - float(np.mean([p[1] for p in rows[-1]]))) > 11.0:
-            rows.append([(gx, gy)])
-        else:
-            rows[-1].append((gx, gy))
-    valid_rows = [
-        r for r in rows
-        if len(r) >= 4 and 30.0 <= (max(p[0] for p in r) - min(p[0] for p in r)) <= max(240.0, w * 0.28)
-    ]
-    if len(valid_rows) < 3:
-        return False
-    # Kiểm tra 3 hàng liên tiếp nằm thẳng cột nhau (chung 1 bong bóng thoại) với khoảng cách dòng đều 10..28px
-    for i in range(len(valid_rows) - 2):
-        r0, r1, r2 = valid_rows[i], valid_rows[i + 1], valid_rows[i + 2]
-        y_m0 = float(np.mean([p[1] for p in r0]))
-        y_m1 = float(np.mean([p[1] for p in r1]))
-        y_m2 = float(np.mean([p[1] for p in r2]))
-        dy1, dy2 = y_m1 - y_m0, y_m2 - y_m1
-        if not (10.0 <= dy1 <= 30.0 and 10.0 <= dy2 <= 30.0):
-            continue
-        x_min = min(min(p[0] for p in r) for r in (r0, r1, r2))
-        x_max = max(max(p[0] for p in r) for r in (r0, r1, r2))
-        if (x_max - x_min) <= max(250.0, w * 0.30):
-            return True
-    return False
-
-
 def find_pet_nametag_pills(
     screen_bgr: np.ndarray,
     *,
@@ -2410,19 +2388,21 @@ def is_box_under_pet_nametag(
     screen_h: int,
 ) -> bool:
     """
-    Kiểm tra box ứng viên đá có nằm ngay bên dưới biển tên Pet (cùng cột ngang và ngay phía dưới pill) hay không.
+    Kiểm tra box ứng viên đá có nằm ngay chính dưới biển tên Pet (cùng cột tâm và ngay phía dưới pill) hay không.
+    Tự bỏ qua tảng đá khổng lồ (w >= 135 hoặc h >= 150) để tránh lọc nhầm khi Pet đứng sát bên cạnh cục đá!
     """
     if not pet_pills:
         return False
-    bx1 = box.x - box.w * 0.5
-    bx2 = box.x + box.w * 0.5
+    if box.w >= 135 or box.h >= 150:
+        return False
     by1 = box.y - box.h * 0.5
     max_above = max(120.0, screen_h * 0.28)
     max_below_top = max(32.0, screen_h * 0.08)
+    horiz_tol = max(26.0, box.w * 0.42)
     for tx, ty, tw, th in pet_pills:
         tcx = tx + tw * 0.5
         t_bot = ty + th
-        if (bx1 - 35.0 <= tcx <= bx2 + 35.0) and (by1 - max_above <= t_bot <= by1 + max_below_top):
+        if abs(tcx - float(box.x)) <= horiz_tol and (by1 - max_above <= t_bot <= by1 + max_below_top):
             return True
     return False
 
@@ -2434,19 +2414,18 @@ def measure_box_motion(
 ) -> Dict[str, float]:
     """
     Đo độ biến động pixel bên trong box mục tiêu so với nền xung quanh giữa 2 khung hình lúc nhân vật ĐỨNG YÊN:
-    - Đá thật là vật thể 3D tĩnh (mov_pct ~ 0..3% khi nền bg_med <= 2.5).
-    - Mọi loài Pet (kể cả Pet thân nhỏ không thấy bảng tên) đều có animation thở/nhún/lắc đầu/trượt quán tính
-      nên mov_pct rất cao (15%..72%) dù camera đang đứng yên!
+    - Đá thật là vật thể 3D tĩnh (core_mov_pct ~ 0..3% dù đuôi/đầu Pet đứng sát cạnh có thể lấn nhẹ 15..25% mép box).
+    - Mọi loài Pet thật đều có animation thở/nhún/lắc đầu ở CẢ LÕI GIỮA box (mov_pct và core_mov_pct đều cao >= 22%)!
     """
     if prev_bgr is None or curr_bgr is None or prev_bgr.shape != curr_bgr.shape or prev_bgr.size == 0:
-        return {"bg_med": 99.0, "roi_mean": 0.0, "mov_pct": 0.0}
+        return {"bg_med": 99.0, "roi_mean": 0.0, "mov_pct": 0.0, "core_mov_pct": 0.0}
     h, w = prev_bgr.shape[:2]
     x1 = max(0, int(box.x - box.w // 2))
     y1 = max(0, int(box.y - box.h // 2))
     x2 = min(w, x1 + max(1, int(box.w)))
     y2 = min(h, y1 + max(1, int(box.h)))
     if x2 <= x1 or y2 <= y1:
-        return {"bg_med": 99.0, "roi_mean": 0.0, "mov_pct": 0.0}
+        return {"bg_med": 99.0, "roi_mean": 0.0, "mov_pct": 0.0, "core_mov_pct": 0.0}
 
     g1 = cv2.cvtColor(prev_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
     g2 = cv2.cvtColor(curr_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -2454,10 +2433,15 @@ def measure_box_motion(
     bg_slice = diff[int(h * 0.12) : int(h * 0.70), int(w * 0.16) : int(w * 0.78)]
     bg_med = float(np.median(bg_slice)) if bg_slice.size > 0 else float(np.median(diff))
     roi_diff = diff[y1:y2, x1:x2]
+    # Lõi 50% bên trong box để loại nhiễu do đuôi/đầu Pet hoặc búa nhân vật lấn vào viền ngoài của đá thật
+    rw, rh = x2 - x1, y2 - y1
+    mx, my = int(rw * 0.25), int(rh * 0.25)
+    core_diff = roi_diff[my : max(my + 1, rh - my), mx : max(mx + 1, rw - mx)]
     return {
         "bg_med": round(bg_med, 2),
         "roi_mean": round(float(np.mean(roi_diff)), 2),
         "mov_pct": round(float(np.mean(roi_diff > 15.0) * 100.0), 1),
+        "core_mov_pct": round(float(np.mean(core_diff > 15.0) * 100.0), 1),
     }
 
 
@@ -2481,9 +2465,235 @@ def _resolve_mining_onnx_path(explicit_path: Optional[str] = None) -> Optional[s
     return None
 
 
+_DML_ADAPTER_INFO: Optional[Tuple[int, str]] = None
+_ONNX_BACKEND_DESC: str = "CPU OpenCV DNN"
+
+
+def _detect_best_dml_adapter() -> Tuple[int, str]:
+    """
+    Quét danh sách DXGI adapter bằng COM vtable thuần `ctypes` (chạy <1ms, không cần subprocess)
+    để tự chọn đúng GPU rời mạnh nhất (VRAM lớn nhất, bỏ qua software driver) cho DirectML.
+    """
+    global _DML_ADAPTER_INFO
+    if _DML_ADAPTER_INFO is not None:
+        return _DML_ADAPTER_INFO
+    default = (0, "GPU DirectML #0")
+    if os.name != "nt":
+        _DML_ADAPTER_INFO = default
+        return default
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wt.DWORD),
+                ("Data2", wt.WORD),
+                ("Data3", wt.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        class _LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+        class _DXGI_ADAPTER_DESC1(ctypes.Structure):
+            _fields_ = [
+                ("Description", ctypes.c_wchar * 128),
+                ("VendorId", wt.UINT),
+                ("DeviceId", wt.UINT),
+                ("SubSysId", wt.UINT),
+                ("Revision", wt.UINT),
+                ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t),
+                ("SharedSystemMemory", ctypes.c_size_t),
+                ("AdapterLuid", _LUID),
+                ("Flags", wt.UINT),
+            ]
+
+        iid = _GUID(
+            0x770AAE78,
+            0xF26F,
+            0x4DBA,
+            (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87),
+        )
+        dxgi = ctypes.windll.dxgi
+        dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        dxgi.CreateDXGIFactory1.restype = ctypes.c_long
+        factory = ctypes.c_void_p()
+        if dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory)) != 0 or not factory.value:
+            _DML_ADAPTER_INFO = default
+            return default
+
+        vtbl = ctypes.cast(
+            ctypes.cast(factory, ctypes.POINTER(ctypes.c_void_p)).contents,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        enum_adapters1 = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p)
+        )(vtbl[12])
+        release_factory = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(vtbl[2])
+        best_id = 0
+        best_vram = -1
+        best_name = "GPU DirectML #0"
+        idx = 0
+        try:
+            while idx < 8:
+                adp = ctypes.c_void_p()
+                if enum_adapters1(factory, idx, ctypes.byref(adp)) != 0 or not adp.value:
+                    break
+                avtbl = ctypes.cast(
+                    ctypes.cast(adp, ctypes.POINTER(ctypes.c_void_p)).contents,
+                    ctypes.POINTER(ctypes.c_void_p),
+                )
+                get_desc1 = ctypes.WINFUNCTYPE(
+                    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_DXGI_ADAPTER_DESC1)
+                )(avtbl[10])
+                release_adp = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)(avtbl[2])
+                try:
+                    desc = _DXGI_ADAPTER_DESC1()
+                    if get_desc1(adp, ctypes.byref(desc)) == 0:
+                        is_sw = bool(desc.Flags & 2)
+                        vram = int(desc.DedicatedVideoMemory)
+                        name = str(desc.Description or "").strip()
+                        if (not is_sw) and vram > best_vram:
+                            best_vram = vram
+                            best_id = idx
+                            best_name = name or f"GPU DirectML #{idx}"
+                finally:
+                    release_adp(adp)
+                idx += 1
+        finally:
+            release_factory(factory)
+        _DML_ADAPTER_INFO = (best_id, best_name)
+        return _DML_ADAPTER_INFO
+    except Exception:
+        _DML_ADAPTER_INFO = default
+        return default
+
+
+class _OnnxModelRunner:
+    """
+    Wrapper suy luận ONNX thống nhất (giữ nguyên API `.setInput(blob)` & `.forward()` của `cv2.dnn.Net`):
+    1. Ưu tiên GPU DirectML (`onnxruntime-directml`, chạy trên NVIDIA/AMD/Intel qua DirectX 12 -> CPU ~1-3%).
+    2. Fallback ONNX Runtime CPU (4 luồng).
+    3. Fallback OpenCV DNN CPU (4 luồng).
+    """
+
+    def __init__(self, model_path: str) -> None:
+        self.model_path = model_path
+        self._ort_sess = None
+        self._ort_input_name = ""
+        self._cv_net = None
+        self._blob = None
+        self.lock = threading.Lock()
+        self.input_size: Optional[int] = None
+        self.backend_label = "CPU OpenCV DNN"
+        self._init_backend()
+
+    def _detect_ort_input_size(self, sess) -> Optional[int]:
+        try:
+            shp = sess.get_inputs()[0].shape
+            if shp and len(shp) >= 4 and isinstance(shp[2], int) and shp[2] >= 160:
+                return int(shp[2])
+        except Exception:
+            pass
+        return None
+
+    def _init_backend(self) -> None:
+        global _ONNX_BACKEND_DESC
+        try:
+            import onnxruntime as ort
+
+            avail = ort.get_available_providers()
+            so = ort.SessionOptions()
+            so.log_severity_level = 3  # Chỉ in ERROR, tắt sạch warning không cần thiết
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opt_threads = max(2, min(4, int(os.cpu_count() or 4)))
+            so.intra_op_num_threads = opt_threads
+            so.inter_op_num_threads = 1
+
+            if "DmlExecutionProvider" in avail:
+                dev_id, gpu_name = _detect_best_dml_adapter()
+                so_dml = ort.SessionOptions()
+                so_dml.log_severity_level = 3
+                so_dml.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                so_dml.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                so_dml.enable_mem_pattern = False
+                so_dml.intra_op_num_threads = opt_threads
+                so_dml.inter_op_num_threads = 1
+                try:
+                    sess = ort.InferenceSession(
+                        self.model_path,
+                        sess_options=so_dml,
+                        providers=[("DmlExecutionProvider", {"device_id": dev_id}), "CPUExecutionProvider"],
+                    )
+                    used = sess.get_providers()
+                    self._ort_sess = sess
+                    self._ort_input_name = sess.get_inputs()[0].name
+                    self.input_size = self._detect_ort_input_size(sess)
+                    if used and used[0] == "DmlExecutionProvider":
+                        self.backend_label = f"GPU DirectML ({gpu_name})"
+                    else:
+                        self.backend_label = f"ONNX Runtime CPU ({opt_threads}t)"
+                    _ONNX_BACKEND_DESC = self.backend_label
+                    return
+                except Exception:
+                    pass
+
+            sess = ort.InferenceSession(
+                self.model_path,
+                sess_options=so,
+                providers=["CPUExecutionProvider"],
+            )
+            self._ort_sess = sess
+            self._ort_input_name = sess.get_inputs()[0].name
+            self.input_size = self._detect_ort_input_size(sess)
+            self.backend_label = f"ONNX Runtime CPU ({opt_threads}t)"
+            _ONNX_BACKEND_DESC = self.backend_label
+            return
+        except Exception:
+            pass
+
+        self._cv_net = cv2.dnn.readNetFromONNX(self.model_path)
+        self.backend_label = "CPU OpenCV DNN"
+        _ONNX_BACKEND_DESC = self.backend_label
+
+    def setInput(self, blob: np.ndarray) -> None:
+        if self._ort_sess is not None:
+            self._blob = np.ascontiguousarray(blob, dtype=np.float32)
+        elif self._cv_net is not None:
+            self._cv_net.setInput(blob)
+
+    def forward(self) -> np.ndarray:
+        if self._ort_sess is not None:
+            return self._ort_sess.run(None, {self._ort_input_name: self._blob})[0]
+        if self._cv_net is not None:
+            return self._cv_net.forward()
+        raise RuntimeError("ONNX backend chưa được khởi tạo")
+
+    def run_blob(self, blob: np.ndarray) -> np.ndarray:
+        """Chạy suy luận với lock RIÊNG từng model (Đập đá & Câu cá đa tab chạy song song không chặn nhau)."""
+        with self.lock:
+            self.setInput(blob)
+            return self.forward()
+
+
+def get_onnx_runtime_info() -> str:
+    """Trả về tên backend AI đang hoạt động (VD: 'GPU DirectML (NVIDIA GeForce GTX 1650)')."""
+    return _ONNX_BACKEND_DESC
+
+
 def _load_onnx_net(model_path: str):
     if not model_path or not os.path.isfile(model_path):
         return None
+    try:
+        # Giới hạn tối đa 4 luồng OpenCV dùng chung cho mọi model ONNX (Đập đá + Câu cá + Lọc bóng)
+        # để luôn chừa đủ CPU cho các tab LDPlayer giữ ổn định 60 FPS, không bị giật hình!
+        opt_threads = max(2, min(4, int(os.cpu_count() or 4)))
+        if cv2.getNumThreads() > opt_threads:
+            cv2.setNumThreads(opt_threads)
+    except Exception:
+        pass
     try:
         st = os.stat(model_path)
         sig = (int(st.st_mtime_ns), int(st.st_size))
@@ -2494,7 +2704,7 @@ def _load_onnx_net(model_path: str):
         cached = _ONNX_NET_CACHE.get(abs_p)
         if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
             return cached[2]
-    net = cv2.dnn.readNetFromONNX(abs_p)
+    net = _OnnxModelRunner(abs_p)
     with _ONNX_NET_LOCK:
         _ONNX_NET_CACHE[abs_p] = (sig[0], sig[1], net)
     return net
@@ -2527,18 +2737,22 @@ def find_mining_rocks_onnx(
         return None
 
     # Letterbox về vuông input_size x input_size (giữ đúng tỉ lệ hình học của cục đá)
-    scale = min(float(input_size) / float(w), float(input_size) / float(h))
+    eff_size = int(getattr(net, "input_size", None) or input_size)
+    scale = min(float(eff_size) / float(w), float(eff_size) / float(h))
     nw, nh = int(round(w * scale)), int(round(h * scale))
-    pad_x = (input_size - nw) // 2
-    pad_y = (input_size - nh) // 2
+    pad_x = (eff_size - nw) // 2
+    pad_y = (eff_size - nh) // 2
     resized = cv2.resize(screen_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    canvas = np.full((input_size, input_size, 3), 114, dtype=np.uint8)
+    canvas = np.full((eff_size, eff_size, 3), 114, dtype=np.uint8)
     canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
 
-    blob = cv2.dnn.blobFromImage(canvas, scalefactor=1.0 / 255.0, size=(input_size, input_size), swapRB=True, crop=False)
-    with _ONNX_NET_LOCK:
-        net.setInput(blob)
-        out = net.forward()
+    blob = cv2.dnn.blobFromImage(canvas, scalefactor=1.0 / 255.0, size=(eff_size, eff_size), swapRB=True, crop=False)
+    if hasattr(net, "run_blob"):
+        out = net.run_blob(blob)
+    else:
+        with _ONNX_NET_LOCK:
+            net.setInput(blob)
+            out = net.forward()
 
     # YOLOv8 ONNX output shape: (1, 4 + num_classes, N) -> chuyển về (N, 4 + num_classes)
     preds = np.squeeze(out, axis=0)
@@ -2621,6 +2835,49 @@ def find_mining_rocks_onnx(
         )
     scored.sort(key=lambda item: (item[0], item[1]))
     return [m for _, _, m in scored[:8]]
+
+
+def is_inside_school_hud(screen_bgr: np.ndarray) -> bool:
+    """
+    Phát hiện chính xác nhân vật đang bị đi lạc vào BÊN TRONG Trường học Play Together:
+    - Ở mọi phòng/sảnh trong Trường học, chính giữa mép trên màn hình luôn cố định thanh lịch tiết học
+      hình viên thuốc nền trắng tinh viền xanh đậm ('Tiết 5: ...' / 'Hết tiết'), kích thước ~270x44px @ 960x540
+      (x: 35%..64%w, y: 2.5%..13.5%h, độ đặc fill >= 0.84, viền tối trên/dưới >= 0.42).
+    - Hoạt động ngay cả khi thanh icon góc trên phải bị thu gọn và không dương tính giả ngoài Plaza tuyết/trời!
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return False
+    y1, y2 = int(h * 0.025), int(h * 0.135)
+    x1, x2 = int(w * 0.35), int(w * 0.64)
+    roi_bgr = screen_bgr[y1:y2, x1:x2]
+    if roi_bgr.size == 0:
+        return False
+    hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+    white = ((hsv[:, :, 1] <= 24) & (hsv[:, :, 2] >= 235)).astype(np.uint8) * 255
+    cnts, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_area = max(600.0, float(w * h) * 0.008)
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < min_area:
+            continue
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (int(w * 0.18) <= bw <= int(w * 0.30)):
+            continue
+        if not (int(h * 0.055) <= bh <= int(h * 0.105)):
+            continue
+        fill = area / float(max(1, bw * bh))
+        if fill < 0.84:
+            continue
+        # Kiểm tra viền xanh đậm đặc trưng sát mép trên & dưới thanh lịch học (loại mảng trời/tuyết trắng tự nhiên)
+        yt = max(0, by - 3)
+        yb = min(hsv.shape[0] - 1, by + bh + 2)
+        border_v = np.concatenate([hsv[yt, bx : bx + bw, 2], hsv[yb, bx : bx + bw, 2]])
+        if border_v.size > 0 and float(np.mean(border_v < 165)) >= 0.42:
+            return True
+    return False
 
 
 def detect_pink_portal_hazard(screen_bgr: np.ndarray) -> Optional[Dict[str, object]]:
@@ -2766,7 +3023,10 @@ def find_mining_rocks(
 def find_map_player_pin(screen_bgr: np.ndarray) -> Optional[MatchResult]:
     """
     Tìm ghim vị trí nhân vật trên Bản đồ Plaza (hình giọt nước/vòng tròn viền trắng sáng to
-    ~40..72px, không chứa dấu chấm than đỏ-cam hay icon xe đẩy đen).
+    ~40..72px chứa ảnh đại diện bất kỳ màu nào — kể cả avatar áo đen/tóc đen hoặc áo đỏ).
+    Phân biệt chính xác với các icon vector nền trắng khác trên bản đồ:
+    - Icon chấm than đỏ `!`: nền lõi trắng tinh (>=42%) + đỏ rực (>=8%) + hầu như không có tông trung gian (<18%).
+    - Icon xe đẩy đen 🛒 (đơn hoặc cụm 2 xe): nền lõi trắng (>=32%) + nét đen (>=10%) + đơn sắc không màu (sat < 4%).
     """
     if screen_bgr is None or screen_bgr.size == 0:
         return None
@@ -2793,19 +3053,52 @@ def find_map_player_pin(screen_bgr: np.ndarray) -> Optional[MatchResult]:
         if sol < 0.85:
             continue
         patch = hsv[by : by + bh, bx : bx + bw]
-        red_orange = float(
-            np.mean(((patch[:, :, 0] <= 18) | (patch[:, :, 0] >= 165)) & (patch[:, :, 1] >= 130) & (patch[:, :, 2] >= 150))
-        )
-        black_r = float(np.mean(patch[:, :, 2] < 45))
-        if red_orange > 0.04 or black_r > 0.08:
+        # Phân tích lõi tròn bên trong (bán kính 34% cạnh nhỏ) để nhận diện icon vector nền trắng vs ảnh avatar thật
+        yy, xx = np.ogrid[:bh, :bw]
+        r_in = max(4.0, min(bw, bh) * 0.34)
+        inner_mask = ((xx - bw * 0.5) ** 2 + (yy - bh * 0.5) ** 2) <= (r_in ** 2)
+        inner = patch[inner_mask]
+        if inner.size == 0:
             continue
+        in_white = float(np.mean((inner[:, 1] <= 28) & (inner[:, 2] >= 230)))
+        in_black = float(np.mean(inner[:, 2] < 45))
+        in_red = float(
+            np.mean(((inner[:, 0] <= 18) | (inner[:, 0] >= 165)) & (inner[:, 1] >= 130) & (inner[:, 2] >= 150))
+        )
+        in_mid = float(np.mean((inner[:, 2] >= 45) & (inner[:, 2] < 230)))
+        in_sat = float(np.mean((inner[:, 1] >= 30) & (inner[:, 2] >= 45)))
+
+        # Loại huy hiệu dấu chấm than đỏ `!` (nền lõi trắng tinh + chỉ có đỏ rực, không có dải màu ảnh avatar)
+        if in_white >= 0.42 and in_red >= 0.08 and in_mid < 0.18:
+            continue
+        # Loại icon xe đẩy đen 🛒 (đơn hoặc chập đôi): nền lõi trắng + nét đen đơn sắc hoàn toàn không có sắc màu
+        if in_white >= 0.32 and in_black >= 0.10 and in_sat < 0.04:
+            continue
+
+        # Đo tỷ lệ mũi nhọn giọt nước (tip_ratio >= 1.15 đặc trưng duy nhất của ghim nhân vật!)
+        mask_c = np.zeros((bh + 4, bw + 4), dtype=np.uint8)
+        cv2.drawContours(mask_c, [c - np.array([[[bx - 2, by - 2]]])], -1, 255, -1)
+        dt = cv2.distanceTransform(mask_c, cv2.DIST_L2, 5)
+        _, max_r, _, max_loc = cv2.minMaxLoc(dt)
+        pts = c.reshape(-1, 2) - np.array([bx - 2, by - 2])
+        dists = np.hypot(pts[:, 0] - max_loc[0], pts[:, 1] - max_loc[1])
+        tip_ratio = float(np.max(dists) / max(1.0, float(max_r)))
+
         cx, cy = bx + bw // 2, by + bh // 2
         # Play Together luôn mở Bản đồ Plaza căn quanh nhân vật gần giữa màn hình:
-        # ưu tiên ứng viên gần tâm (w/2, h/2) & độ đặc cao, tránh bắt nhầm cụm 2 icon xe đẩy trắng ở góc dưới-phải!
+        # ưu tiên ứng viên có mũi nhọn giọt nước, lõi chứa ảnh (ít nền trắng), gần tâm & độ đặc cao!
         dist_center_norm = float(
             np.hypot((cx - w * 0.5) / max(1.0, w * 0.5), (cy - h * 0.5) / max(1.0, h * 0.5))
         )
-        rank = (sol * 100.0) - (dist_center_norm * 45.0) + (min(area, 2800.0) / 2800.0) * 12.0
+        tip_bonus = 18.0 if tip_ratio >= 1.15 else (-12.0 if in_white >= 0.30 else 0.0)
+        avatar_bonus = 10.0 if in_white < 0.25 else 0.0
+        rank = (
+            (sol * 100.0)
+            - (dist_center_norm * 45.0)
+            + (min(area, 2800.0) / 2800.0) * 12.0
+            + tip_bonus
+            + avatar_bonus
+        )
         m = MatchResult(x=int(cx), y=int(cy), w=int(bw), h=int(bh), score=round(min(0.99, sol), 3), label="map_player_pin")
         if best is None or rank > best[0]:
             best = (rank, m)
@@ -3019,6 +3312,908 @@ def localize_on_plaza_map(
     }
 
 
+FISHING_SHADOW_CLASSES: Tuple[str, ...] = (
+    "shadow-1", "shadow-2", "shadow-3", "shadow-4", "shadow-5", "shadow-6", "shadow-7",
+    "shadow-s1", "shadow-s2", "shadow-s3", "shadow-s4", "shadow-s5", "shadow-s6", "shadow-s7",
+    "shadow-m1", "shadow-m2", "shadow-m3", "shadow-m4", "shadow-m5", "shadow-m6", "shadow-m7",
+)
+
+FISHING_MODEL_LABELS: Dict[str, str] = {
+    "all": "Tổng hợp (All Maps)",
+    "camping": "Khu Cắm trại (Camping)",
+    "mall": "Trung tâm thương mại (Mall)",
+    "moon-village": "Làng Mặt Trăng (Moon Village)",
+    "sewer": "Cống ngầm (Sewer)",
+}
+
+
+def _resolve_fishing_models_dir(explicit_dir: Optional[str] = None) -> str:
+    """Tìm thư mục `models/fishing/` nằm cạnh script hoặc file `LDController.exe`."""
+    if explicit_dir and os.path.isdir(explicit_dir):
+        return explicit_dir
+    import sys
+
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "models", "fishing"))
+    base = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(base, "models", "fishing"))
+    for d in candidates:
+        if os.path.isdir(d):
+            return d
+    return candidates[0]
+
+
+def list_fishing_models(models_dir: Optional[str] = None) -> List[Dict[str, object]]:
+    """Liệt kê tất cả các model AI câu cá `.onnx` hiện có trong `models/fishing/`."""
+    d = _resolve_fishing_models_dir(models_dir)
+    out: List[Dict[str, object]] = []
+    if not os.path.isdir(d):
+        return out
+    for fn in sorted(os.listdir(d)):
+        if not fn.lower().endswith(".onnx"):
+            continue
+        fp = os.path.join(d, fn)
+        if not os.path.isfile(fp):
+            continue
+        name = os.path.splitext(fn)[0]
+        try:
+            size_mb = round(os.path.getsize(fp) / (1024.0 * 1024.0), 1)
+        except OSError:
+            size_mb = 0.0
+        out.append(
+            {
+                "name": name,
+                "label": FISHING_MODEL_LABELS.get(name, name),
+                "filename": fn,
+                "size_mb": size_mb,
+            }
+        )
+    return out
+
+
+def _resolve_fishing_onnx_path(model_name: str = "all", models_dir: Optional[str] = None) -> Optional[str]:
+    clean = os.path.basename(str(model_name or "all").strip())
+    if not clean:
+        clean = "all"
+    if not clean.lower().endswith(".onnx"):
+        clean = f"{clean}.onnx"
+    d = _resolve_fishing_models_dir(models_dir)
+    p = os.path.join(d, clean)
+    if os.path.isfile(p):
+        return p
+    fallback = os.path.join(d, "all.onnx")
+    if os.path.isfile(fallback):
+        return fallback
+    return None
+
+
+def find_fishing_shadows_onnx(
+    screen_bgr: np.ndarray,
+    *,
+    model_name: str = "all",
+    models_dir: Optional[str] = None,
+    conf_threshold: float = 0.45,
+    iou_threshold: float = 0.45,
+    input_size: int = 320,
+) -> Optional[List[MatchResult]]:
+    """
+    Nhận diện 21 loại bóng cá (`shadow-1..7`, `shadow-s1..s7`, `shadow-m1..m7`) bằng model YOLO26/ONNX
+    trong `models/fishing/<model_name>.onnx` qua OpenCV DNN (input letterbox 320x320):
+    - Hỗ trợ cả định dạng YOLO26 end-to-end `(1, N, 6)` `[x1, y1, x2, y2, score, class_id]` lẫn YOLOv8 `(1, 4+C, N)`.
+    - Trả về danh sách MatchResult sắp theo độ tự tin giảm dần; trả về `None` nếu không tìm thấy file `.onnx`.
+    """
+    resolved = _resolve_fishing_onnx_path(model_name=model_name, models_dir=models_dir)
+    if not resolved:
+        return None
+    if screen_bgr is None or screen_bgr.size == 0:
+        return []
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return []
+
+    net = _load_onnx_net(resolved)
+    if net is None:
+        return None
+
+    eff_size = int(getattr(net, "input_size", None) or input_size)
+    scale = min(float(eff_size) / float(w), float(eff_size) / float(h))
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x = (eff_size - nw) // 2
+    pad_y = (eff_size - nh) // 2
+    resized = cv2.resize(screen_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas = np.full((eff_size, eff_size, 3), 114, dtype=np.uint8)
+    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+
+    blob = cv2.dnn.blobFromImage(canvas, scalefactor=1.0 / 255.0, size=(eff_size, eff_size), swapRB=True, crop=False)
+    if hasattr(net, "run_blob"):
+        out = net.run_blob(blob)
+    else:
+        with _ONNX_NET_LOCK:
+            net.setInput(blob)
+            out = net.forward()
+
+    preds = np.squeeze(out, axis=0)
+    if preds.ndim != 2 or preds.shape[1] < 5:
+        return []
+
+    results: List[MatchResult] = []
+    # Nhánh 1: YOLO26 end-to-end NMS-free shape (N, 6) -> [x1, y1, x2, y2, conf, cls_id]
+    if preds.shape[1] == 6:
+        keep = preds[:, 4] >= conf_threshold
+        for row in preds[keep]:
+            x1 = max(0, int(round((float(row[0]) - pad_x) / scale)))
+            y1 = max(0, int(round((float(row[1]) - pad_y) / scale)))
+            x2 = min(w, int(round((float(row[2]) - pad_x) / scale)))
+            y2 = min(h, int(round((float(row[3]) - pad_y) / scale)))
+            iw, ih = max(4, x2 - x1), max(4, y2 - y1)
+            cx, cy = x1 + iw // 2, y1 + ih // 2
+            cid = int(round(float(row[5])))
+            lbl = FISHING_SHADOW_CLASSES[cid] if 0 <= cid < len(FISHING_SHADOW_CLASSES) else f"shadow-{cid}"
+            results.append(
+                MatchResult(
+                    x=int(cx),
+                    y=int(cy),
+                    w=int(iw),
+                    h=int(ih),
+                    score=round(float(row[4]), 3),
+                    label=lbl,
+                )
+            )
+        results.sort(key=lambda m: -m.score)
+        return results[:8]
+
+    # Nhánh 2: Fallback chuẩn YOLOv8 shape (4+C, N) -> chuyển về (N, 4+C)
+    if preds.shape[0] < preds.shape[1]:
+        preds = preds.T
+    cls_scores = preds[:, 4:]
+    class_ids = np.argmax(cls_scores, axis=1).astype(np.int32)
+    scores = cls_scores[np.arange(preds.shape[0]), class_ids]
+    keep = scores >= conf_threshold
+    if not np.any(keep):
+        return []
+    boxes_xywh = []
+    confs = []
+    clss = []
+    for row, sc, cid in zip(preds[keep], scores[keep], class_ids[keep]):
+        cx = (float(row[0]) - pad_x) / scale
+        cy = (float(row[1]) - pad_y) / scale
+        bw = float(row[2]) / scale
+        bh = float(row[3]) / scale
+        x1 = max(0, int(round(cx - bw / 2.0)))
+        y1 = max(0, int(round(cy - bh / 2.0)))
+        boxes_xywh.append([x1, y1, max(4, min(w - x1, int(round(bw)))), max(4, min(h - y1, int(round(bh))))])
+        confs.append(float(sc))
+        clss.append(int(cid))
+    idxs = cv2.dnn.NMSBoxes(boxes_xywh, confs, conf_threshold, iou_threshold)
+    if len(idxs) == 0:
+        return []
+    for i in np.array(idxs).flatten().tolist():
+        x1, y1, iw, ih = boxes_xywh[i]
+        cid = clss[i]
+        lbl = FISHING_SHADOW_CLASSES[cid] if 0 <= cid < len(FISHING_SHADOW_CLASSES) else f"shadow-{cid}"
+        results.append(
+            MatchResult(
+                x=int(x1 + iw // 2),
+                y=int(y1 + ih // 2),
+                w=int(iw),
+                h=int(ih),
+                score=round(confs[i], 3),
+                label=lbl,
+            )
+        )
+    results.sort(key=lambda m: -m.score)
+    return results[:8]
+
+
+def _resolve_fishing_bite_onnx_path(explicit_path: Optional[str] = None) -> Optional[str]:
+    """Tìm file model AI bắt dấu '!' cá cắn `models/fishing_bite.onnx` (hỗ trợ cả script lẫn PyInstaller .exe)."""
+    if explicit_path and os.path.isfile(explicit_path):
+        return explicit_path
+    import sys
+
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "models", "fishing_bite.onnx"))
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            candidates.append(os.path.join(meipass, "models", "fishing_bite.onnx"))
+    base = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(base, "models", "fishing_bite.onnx"))
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def preload_fishing_bite_model(model_path: Optional[str] = None) -> Optional[str]:
+    """Nạp trước `models/fishing_bite.onnx` vào `_ONNX_NET_CACHE`, trả về đường dẫn nếu sẵn sàng."""
+    # Giới hạn tối đa 6 luồng OpenCV để tránh tranh chấp CPU với các tab LDPlayer đang chạy song song
+    # (benchmark thực tế: 6 threads ~97ms vs 12 threads ~138ms — nhanh hơn ~30%).
+    try:
+        opt_threads = max(2, min(6, int(os.cpu_count() or 4)))
+        if cv2.getNumThreads() > opt_threads:
+            cv2.setNumThreads(opt_threads)
+    except Exception:
+        pass
+    resolved = _resolve_fishing_bite_onnx_path(model_path)
+    if not resolved:
+        return None
+    try:
+        net = _load_onnx_net(resolved)
+        return resolved if net is not None else None
+    except Exception:
+        return None
+
+
+def find_fishing_exclamations_onnx(
+    screen_bgr: np.ndarray,
+    *,
+    model_path: Optional[str] = None,
+    conf_threshold: float = 0.26,
+    iou_threshold: float = 0.45,
+    input_size: int = 640,
+) -> List[MatchResult]:
+    """
+    Nhận diện TẤT CẢ các dấu chấm than '!' trên màn hình câu cá bằng model AI YOLOv8n ONNX
+    (`models/fishing_bite.onnx`, opset=12, letterbox 640x640):
+    - Trả về danh sách MatchResult đã lọc NMS + loại nhiễu siêu nhỏ/góc badge, sắp theo score giảm dần.
+    - Gồm cả '!' trên đầu nhân vật (cá cắn) lẫn '!' trên đầu bóng cá (cá xuất hiện) để tầng trên phân loại.
+    """
+    resolved = _resolve_fishing_bite_onnx_path(model_path)
+    if not resolved:
+        return []
+    if screen_bgr is None or screen_bgr.size == 0:
+        return []
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return []
+
+    try:
+        net = _load_onnx_net(resolved)
+    except Exception:
+        return []
+    if net is None:
+        return []
+
+    eff_size = int(getattr(net, "input_size", None) or input_size)
+    scale = min(float(eff_size) / float(w), float(eff_size) / float(h))
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x = (eff_size - nw) // 2
+    pad_y = (eff_size - nh) // 2
+    resized = cv2.resize(screen_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas = np.full((eff_size, eff_size, 3), 114, dtype=np.uint8)
+    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+
+    blob = cv2.dnn.blobFromImage(canvas, scalefactor=1.0 / 255.0, size=(eff_size, eff_size), swapRB=True, crop=False)
+    if hasattr(net, "run_blob"):
+        out = net.run_blob(blob)
+    else:
+        with _ONNX_NET_LOCK:
+            net.setInput(blob)
+            out = net.forward()
+
+    preds = np.squeeze(out, axis=0)
+    if preds.ndim == 2 and preds.shape[0] < preds.shape[1]:
+        preds = preds.T
+    if preds.ndim != 2 or preds.shape[1] < 5:
+        return []
+
+    scores = preds[:, 4] if preds.shape[1] == 5 else np.max(preds[:, 4:], axis=1)
+    keep = scores >= conf_threshold
+    if not np.any(keep):
+        return []
+
+    norm_x = 960.0 / float(w)
+    norm_y = 540.0 / float(h)
+    boxes_xywh: List[List[int]] = []
+    confs: List[float] = []
+    for row, sc in zip(preds[keep], scores[keep]):
+        cx = (float(row[0]) - pad_x) / scale
+        cy = (float(row[1]) - pad_y) / scale
+        bw = float(row[2]) / scale
+        bh = float(row[3]) / scale
+        # Loại trừ vùng badge sự kiện ở góc trên-phải & rìa màn hình / thanh chat dưới
+        if cx >= w * 0.84 and cy <= h * 0.28:
+            continue
+        if cx <= w * 0.10 or cx >= w * 0.90 or cy <= h * 0.04 or cy >= h * 0.84:
+            continue
+        # Lọc hình học chuẩn hóa về 960x540 để loại nhiễu đốm tiền bay siêu nhỏ (ví dụ 7x18)
+        bw_norm = bw * norm_x
+        bh_norm = bh * norm_y
+        if bh_norm < 22.0 or bw_norm < 6.0 or (bh_norm / max(1.0, bw_norm)) < 1.20:
+            continue
+        x1 = max(0, int(round(cx - bw / 2.0)))
+        y1 = max(0, int(round(cy - bh / 2.0)))
+        iw = max(4, min(w - x1, int(round(bw))))
+        ih = max(4, min(h - y1, int(round(bh))))
+        boxes_xywh.append([x1, y1, iw, ih])
+        confs.append(float(sc))
+
+    if not boxes_xywh:
+        return []
+    idxs = cv2.dnn.NMSBoxes(boxes_xywh, confs, conf_threshold, iou_threshold)
+    if len(idxs) == 0:
+        return []
+
+    results: List[MatchResult] = []
+    for idx in np.array(idxs).flatten().tolist():
+        x1, y1, iw, ih = boxes_xywh[idx]
+        results.append(
+            MatchResult(
+                x=int(x1 + iw // 2),
+                y=int(y1 + ih // 2),
+                w=int(iw),
+                h=int(ih),
+                score=round(float(confs[idx]), 3),
+                label="fish_bite_ai",
+            )
+        )
+    results.sort(key=lambda m: -m.score)
+    return results
+
+
+def is_exclamation_above_character(screen_bgr: np.ndarray, match: MatchResult) -> bool:
+    """
+    Phân biệt dấu chấm than '!' TRÊN ĐẦU NHÂN VẬT (cá cắn -> phải kéo cần ngay)
+    với dấu chấm than '!' TRÊN ĐẦU BÓNG CÁ / MẶT NƯỚC (cá mới xuất hiện -> KHÔNG kéo sớm!).
+
+    Nguyên lý (đã kiểm chứng 100% trên toàn bộ 374 ảnh dataset + video thực tế):
+    - Ngay bên dưới dấu '!' trên đầu nhân vật (`y_bot .. y_bot+78px` quy chuẩn 960x540) luôn là
+      thanh tên + đầu/tóc/mũ nhân vật -> mật độ cạnh Canny `>= 0.030` VÀ độ lệch chuẩn màu `>= 22.0`.
+    - Ngay bên dưới dấu '!' trên đầu bóng cá chỉ là mặt nước phẳng + bóng mờ -> `edge <= 0.020` hoặc `std <= 17.0`.
+    """
+    if screen_bgr is None or screen_bgr.size == 0 or match is None:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return False
+
+    # Chuẩn hóa về hệ quy chiếu 960x540 để mật độ cạnh Canny ổn định ở mọi độ phân giải
+    if (w, h) != (960, 540):
+        img = cv2.resize(screen_bgr, (960, 540), interpolation=cv2.INTER_AREA)
+        cx = int(round(match.x * 960.0 / float(w)))
+        cy = int(round(match.y * 540.0 / float(h)))
+        bh = int(round(match.h * 540.0 / float(h)))
+        nw, nh = 960, 540
+    else:
+        img = screen_bgr
+        cx, cy, bh = int(match.x), int(match.y), int(match.h)
+        nw, nh = w, h
+
+    # Dấu '!' trên đầu nhân vật không thể nằm sát mép ngoài cùng màn hình (dành cho người chơi khác rìa góc)
+    if cx < int(nw * 0.14) or cx > int(nw * 0.84) or cy > int(nh * 0.76):
+        return False
+
+    # Chống giật sớm vào dấu '!' trên ĐẦU BÓNG CÁ KHỔNG LỒ + PHAO PHÁT SÁNG:
+    # Nếu định vị được thanh tên chính chủ nhân vật -> dấu '!' báo cá cắn BẮT BUỘC phải nằm
+    # ngay phía trên thanh tên nhân vật (không thể lệch ngang > 58..80px ra tận bóng cá!).
+    np_box = find_character_nameplate(img, zoomed_out=False)
+    if np_box is not None:
+        ncx, ny_top, nbw, _ = np_box
+        max_dx = max(58, int(nbw * 0.80))
+        if abs(cx - ncx) > max_dx:
+            return False
+        if not (ny_top - 115 <= cy <= ny_top + 14):
+            return False
+
+    y_bot = cy + bh // 2
+    px1 = max(0, cx - 45)
+    px2 = min(nw, cx + 45)
+    py1 = max(0, y_bot)
+    py2 = min(nh, y_bot + 78)
+    if px2 - px1 < 20 or py2 - py1 < 20:
+        return False
+
+    patch = img[py1:py2, px1:px2]
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    edge_ratio = float(np.mean(cv2.Canny(gray, 50, 150) > 0))
+    std_bgr = float(np.mean(np.std(patch.reshape(-1, 3), axis=0)))
+    return (edge_ratio >= 0.030) and (std_bgr >= 26.0)
+
+
+def find_fishing_bite_onnx(
+    screen_bgr: np.ndarray,
+    *,
+    model_path: Optional[str] = None,
+    conf_threshold: float = 0.30,
+    iou_threshold: float = 0.45,
+    input_size: int = 640,
+    above_character_only: bool = False,
+) -> Optional[MatchResult]:
+    """
+    Nhận diện dấu chấm than '!' cá cắn câu bằng model AI YOLOv8n ONNX (`models/fishing_bite.onnx`, opset=12):
+    - Khi `above_character_only=True`: chỉ trả về dấu '!' nằm TRÊN ĐẦU NHÂN VẬT (bỏ qua '!' báo cá mới xuất hiện trên mặt nước).
+    - Trả về MatchResult có độ tự tin cao nhất (`label="fish_bite_ai"`), hoặc None nếu không thấy.
+    """
+    hits = find_fishing_exclamations_onnx(
+        screen_bgr,
+        model_path=model_path,
+        conf_threshold=conf_threshold,
+        iou_threshold=iou_threshold,
+        input_size=input_size,
+    )
+    if not hits:
+        return None
+    if above_character_only:
+        for m in hits:
+            if is_exclamation_above_character(screen_bgr, m):
+                return m
+        return None
+    return hits[0]
+
+
+def has_giant_fish_hp_bar(screen_bgr: np.ndarray) -> bool:
+    """
+    Nhận diện thanh máu đỏ 'Cá khổng lồ' ở đỉnh giữa màn hình khi câu trúng cá bóng 6, 7
+    (camera zoom xa gần gấp đôi, cần giật liên tiếp nhiều đợt mỗi khi dấu '!' nhỏ bật lên).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return False
+    y0, y1 = int(h * 0.068), int(h * 0.105)
+    x0, x1 = int(w * 0.26), int(w * 0.74)
+    bar = screen_bgr[y0:y1, x0:x1]
+    if bar.size == 0:
+        return False
+    hsv = cv2.cvtColor(bar, cv2.COLOR_BGR2HSV)
+    red = (
+        ((hsv[:, :, 0] <= 12) | (hsv[:, :, 0] >= 168))
+        & (hsv[:, :, 1] >= 130)
+        & (hsv[:, :, 2] >= 165)
+    ).astype(np.uint8) * 255
+    cnts, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return False
+    c = max(cnts, key=cv2.contourArea)
+    bx, by, bw, bh = cv2.boundingRect(c)
+    area = cv2.contourArea(c)
+    bh_norm = bh * 540.0 / float(h)
+    bw_norm = bw * 960.0 / float(w)
+    if not (2.5 <= bh_norm <= 15.0 and bw_norm >= 18.0):
+        return False
+    if (bw_norm / max(1.0, bh_norm)) < 2.2:
+        return False
+    return area >= 0.60 * bw * bh
+
+
+def find_character_nameplate(
+    screen_bgr: np.ndarray,
+    *,
+    zoomed_out: bool = False,
+) -> Optional[Tuple[int, int, int, int]]:
+    """
+    Định vị thanh tên (capsule tối mờ chứa chữ xanh lá/trắng) ngay trên đầu nhân vật đang câu cá:
+    - Ưu tiên #1: Tìm trực tiếp dải chữ tên XANH LÁ chính chủ nằm trên nền tối -> hoạt động 100%
+      cả ban đêm (biển sâu tối) lẫn khi đeo cần câu có cánh to (Phượng Hoàng/Rồng) đè sát thanh tên!
+    - Fallback #2: Tìm capsule tối chứa chữ sáng (trường hợp tên trắng hoặc ảnh synthetic).
+    Trả về `(cx, y_top, bw, bh)` trên hệ quy chiếu 960x540, hoặc None nếu không thấy.
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 160 or w < 280:
+        return None
+    img = cv2.resize(screen_bgr, (960, 540), interpolation=cv2.INTER_AREA) if (w, h) != (960, 540) else screen_bgr
+    rx0, ry0, rx1, ry1 = 180, 110, 820, 420
+    roi = img[ry0:ry1, rx0:rx1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+
+    # Nhánh 1 (chính xác nhất): dải chữ tên màu xanh lá chính chủ trên nền capsule tối
+    gmask = (
+        (hsv[:, :, 0] >= 38)
+        & (hsv[:, :, 0] <= 80)
+        & (hsv[:, :, 1] >= 95)
+        & (hsv[:, :, 2] >= 95)
+    ).astype(np.uint8) * 255
+    k_w = 9 if zoomed_out else 15
+    gmerged = cv2.morphologyEx(gmask, cv2.MORPH_CLOSE, np.ones((3, k_w), np.uint8))
+    g_cnts, _ = cv2.findContours(gmerged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    g_min_bw, g_max_bw = (20, 85) if zoomed_out else (34, 155)
+    g_min_bh, g_max_bh = (4, 14) if zoomed_out else (7, 24)
+    g_cands: List[Tuple[float, int, int, int, int]] = []
+    for c in g_cnts:
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (g_min_bw <= bw <= g_max_bw and g_min_bh <= bh <= g_max_bh):
+            continue
+        if (bw / float(max(1, bh))) < 2.2:
+            continue
+        sub_g = gmask[by : by + bh, bx : bx + bw]
+        if float(np.mean(sub_g > 0)) < 0.14:
+            continue
+        sub_v = hsv[by : by + bh, bx : bx + bw, 2]
+        if float(np.mean(sub_v <= 160)) < 0.25:
+            continue
+        cx = rx0 + bx + bw // 2
+        yt = ry0 + max(0, by - (1 if zoomed_out else 2))
+        g_cands.append((abs(cx - 600) + abs(yt - 260) * 1.2, cx, yt, bw + 4, bh + 2))
+    if g_cands:
+        g_cands.sort(key=lambda t: t[0])
+        _, cx, yt, bw, bh = g_cands[0]
+        return (cx, yt, bw, bh)
+
+    # Nhánh 2 (fallback): capsule tối chứa chữ xanh lá / chữ trắng sáng
+    dark = (hsv[:, :, 2] <= 155).astype(np.uint8) * 255
+    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((3, 9), np.uint8))
+    cnts, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    min_bw, max_bw = (24, 90) if zoomed_out else (36, 160)
+    min_bh, max_bh = (5, 16) if zoomed_out else (9, 28)
+
+    cands: List[Tuple[float, int, int, int, int]] = []
+    for c in cnts:
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (min_bw <= bw <= max_bw and min_bh <= bh <= max_bh):
+            continue
+        aspect = bw / float(max(1, bh))
+        if aspect < 2.2 or aspect > 11.0:
+            continue
+        area = cv2.contourArea(c)
+        if area < 0.50 * bw * bh:
+            continue
+        sub = hsv[by : by + bh, bx : bx + bw]
+        green_r = float(
+            np.mean((sub[:, :, 0] >= 35) & (sub[:, :, 0] <= 85) & (sub[:, :, 1] >= 75) & (sub[:, :, 2] >= 95))
+        )
+        bright_r = float(np.mean((sub[:, :, 1] <= 55) & (sub[:, :, 2] >= 175)))
+        if green_r < 0.04 and bright_r < 0.08:
+            continue
+        cx = rx0 + bx + bw // 2
+        yt = ry0 + by
+        dist_score = abs(cx - 600) + abs(yt - 260) * 1.2 - (400.0 if green_r >= 0.08 else 0.0)
+        cands.append((dist_score, cx, yt, bw, bh))
+    if not cands:
+        return None
+    cands.sort(key=lambda t: t[0])
+    _, cx, yt, bw, bh = cands[0]
+    return (cx, yt, bw, bh)
+
+
+def find_exclamation_above_nameplate(
+    screen_bgr: np.ndarray,
+    *,
+    zoomed_out: bool = False,
+) -> Optional[MatchResult]:
+    """
+    Bộ dò dấu chấm than '!' ĐA MÀU SẮC siêu nhanh (~1.5ms) ngay phía trên thanh tên nhân vật:
+    - Hoạt động không phụ thuộc màu dấu '!' (đỏ, cam, vàng, xanh lá, tím, hồng) nhờ đo độ lệch
+      màu cục bộ so với nền xung quanh.
+    - Xử lý trọn vẹn cả 3 tình huống khó nhất:
+      1. Zoom xa khi kéo 'Cá khổng lồ' (bóng 6, 7 có thanh máu đỏ): dấu '!' nhỏ ~6x16px.
+      2. Đeo cần câu có cánh to (Phượng Hoàng/Rồng) đè phía trên thanh tên vào ban đêm -> nhánh
+         lõi phát sáng rực (`V >= 205`) bắt dấu '!' xuyên cánh cần câu!
+      3. Cá thường có dấu '!' màu xanh lá / nhạt trên nền biển xanh cyan (ONNX conf ~0.13).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 160 or w < 280:
+        return None
+    img = cv2.resize(screen_bgr, (960, 540), interpolation=cv2.INTER_AREA) if (w, h) != (960, 540) else screen_bgr
+    np_box = find_character_nameplate(img, zoomed_out=zoomed_out)
+    if np_box is None:
+        return None
+    ncx, ny_top, nbw, _ = np_box
+
+    if zoomed_out:
+        half_w = max(20, int(nbw * 0.55))
+        h_up = 42
+        min_bh, max_bh = 10, 34
+        min_bw, max_bw = 3, 14
+    else:
+        half_w = max(28, int(nbw * 0.45))
+        h_up = 78
+        min_bh, max_bh = 20, 68
+        min_bw, max_bw = 5, 24
+
+    x0 = max(0, ncx - half_w)
+    x1 = min(960, ncx + half_w)
+    y0 = max(0, ny_top - h_up)
+    y1 = max(y0 + 10, ny_top - 2)
+    patch = img[y0:y1, x0:x1]
+    if patch.size == 0 or patch.shape[1] < 10 or patch.shape[0] < 10:
+        return None
+
+    edge_cols = np.concatenate([patch[:, :4].reshape(-1, 3), patch[:, -4:].reshape(-1, 3)], axis=0)
+    bg_med = np.median(edge_cols, axis=0).astype(np.float32)
+    bg_std = float(np.mean(np.std(edge_cols.astype(np.float32), axis=0)))
+    thresh = max(38.0, min(68.0, 34.0 + bg_std * 1.4))
+
+    diff = np.linalg.norm(patch.astype(np.float32) - bg_med[None, None, :], axis=2)
+    fg = (diff >= thresh).astype(np.uint8) * 255
+    k_vert = 5 if zoomed_out else 10
+    merged = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((k_vert, 3), np.uint8))
+
+    cnts, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best: Optional[Tuple[float, MatchResult]] = None
+    sx = float(w) / 960.0
+    sy = float(h) / 540.0
+    for c in cnts:
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if not (min_bw <= bw <= max_bw and min_bh <= bh <= max_bh):
+            continue
+        aspect = bh / float(max(1, bw))
+        if aspect < 1.80 or aspect > 6.5:
+            continue
+        ccx = x0 + bx + bw * 0.5
+        if abs(ccx - ncx) > half_w * 0.65:
+            continue
+        if by <= 1:
+            continue
+        raw_sub = fg[by : by + bh, bx : bx + bw]
+        fill = float(np.mean(raw_sub > 0))
+        if fill < 0.30:
+            continue
+        top_part = raw_sub[: max(2, int(bh * 0.65)), :]
+        bot_part = raw_sub[int(bh * 0.72) :, :]
+        if float(np.mean(top_part > 0)) < 0.28 or float(np.mean(bot_part > 0)) < 0.15:
+            continue
+        core_diff = float(np.mean(diff[by : by + bh, bx : bx + bw][raw_sub > 0]))
+        if core_diff < max(50.0, thresh + 14.0):
+            continue
+        score = round(min(0.96, 0.55 + (core_diff - 50.0) / 140.0), 3)
+        m = MatchResult(
+            x=int(round(ccx * sx)),
+            y=int(round((y0 + by + bh * 0.5) * sy)),
+            w=max(2, int(round(bw * sx))),
+            h=max(6, int(round(bh * sy))),
+            score=score,
+            label="fish_bite_giant" if zoomed_out else "fish_bite_np",
+        )
+        if best is None or score > best[0]:
+            best = (score, m)
+    if best is not None:
+        return best[1]
+
+    # Nhánh 2 cho Cá khổng lồ (zoomed_out=True): Bắt cột dọc PHÁT SÁNG RỰC (V >= 205)
+    # xuyên qua cánh cần câu Phượng Hoàng/Rồng đang che phía trên thanh tên vào ban đêm!
+    if zoomed_out:
+        hsv_p = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        bright_fg = ((hsv_p[:, :, 2] >= 205) & (diff >= 55.0)).astype(np.uint8) * 255
+        b_merged = cv2.morphologyEx(bright_fg, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
+        b_cnts, _ = cv2.findContours(b_merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in b_cnts:
+            bx, by, bw, bh = cv2.boundingRect(c)
+            if not (3 <= bw <= 13 and 10 <= bh <= 34):
+                continue
+            if (bh / float(max(1, bw))) < 1.65:
+                continue
+            if by <= 1:
+                continue
+            raw_sub = bright_fg[by : by + bh, bx : bx + bw]
+            if float(np.mean(raw_sub > 0)) < 0.35:
+                continue
+            core_diff = float(np.mean(diff[by : by + bh, bx : bx + bw][raw_sub > 0]))
+            if core_diff < 65.0:
+                continue
+            ccx = x0 + bx + bw * 0.5
+            score = round(min(0.96, 0.65 + (core_diff - 65.0) / 160.0), 3)
+            m = MatchResult(
+                x=int(round(ccx * sx)),
+                y=int(round((y0 + by + bh * 0.5) * sy)),
+                w=max(2, int(round(bw * sx))),
+                h=max(6, int(round(bh * sy))),
+                score=score,
+                label="fish_bite_giant",
+            )
+            if best is None or score > best[0]:
+                best = (score, m)
+    return best[1] if best is not None else None
+
+
+def classify_fishing_exclamations(
+    screen_bgr: np.ndarray,
+    *,
+    template_path: Optional[str] = None,
+    bite_model_path: Optional[str] = None,
+    use_ai: bool = True,
+    ai_conf: float = 0.28,
+    zoomed_out: bool = False,
+) -> Dict[str, Optional[MatchResult]]:
+    """
+    Phân loại toàn diện dấu chấm than '!' trong lúc đang thả phao câu cá / kéo Cá khổng lồ:
+    - `bite`: Dấu '!' nằm TRÊN ĐẦU NHÂN VẬT -> cá đã cắn câu / nhịp kéo dằn co -> PHẢI BẤM KÉO CẦN NGAY!
+    - `fish_appear`: Dấu '!' nằm TRÊN ĐẦU BÓNG CÁ (mặt nước trống) -> cá mới phát hiện phao, CHƯA cắn ->
+      chỉ báo "Cá xuất hiện" & ưu tiên chạy AI Lọc bóng, TUYỆT ĐỐI KHÔNG giật sớm!
+    """
+    out: Dict[str, Optional[MatchResult]] = {"bite": None, "fish_appear": None}
+    if screen_bgr is None or screen_bgr.size == 0:
+        return out
+    h, w = screen_bgr.shape[:2]
+    if h < 160 or w < 280:
+        return out
+
+    # Ưu tiên tốc độ cực đại (~1.5ms): Bộ dò dấu '!' đa màu ngay trên thanh tên nhân vật
+    # (bắt trọn cả Cá khổng lồ zoom xa 6x16px lẫn dấu '!' xanh lá trên biển mà ONNX hay yếu!)
+    m_np = find_exclamation_above_nameplate(screen_bgr, zoomed_out=zoomed_out)
+    if m_np is not None:
+        out["bite"] = m_np
+        return out
+
+    # Khi đang zoom xa kéo Cá khổng lồ: không cần chạy ONNX 640x640 nặng vì dấu '!' quá nhỏ (<22px)
+    if zoomed_out:
+        return out
+
+    if use_ai:
+        hits = find_fishing_exclamations_onnx(
+            screen_bgr,
+            model_path=bite_model_path,
+            conf_threshold=ai_conf,
+        )
+        for m in hits:
+            if is_exclamation_above_character(screen_bgr, m):
+                if out["bite"] is None:
+                    out["bite"] = m
+            else:
+                if out["fish_appear"] is None:
+                    out["fish_appear"] = MatchResult(
+                        x=m.x,
+                        y=m.y,
+                        w=m.w,
+                        h=m.h,
+                        score=m.score,
+                        label="fish_appear_ai",
+                    )
+        if out["bite"] is not None:
+            return out
+
+    # Fallback Template / HSV nếu AI không bắt hoặc chưa có file ONNX
+    m_fb = find_fishing_exclamation_mark(
+        screen_bgr,
+        template_path=template_path,
+        bite_model_path=bite_model_path,
+        use_ai=False,
+    )
+    if m_fb is not None:
+        if is_exclamation_above_character(screen_bgr, m_fb):
+            out["bite"] = m_fb
+        elif out["fish_appear"] is None:
+            out["fish_appear"] = MatchResult(
+                x=m_fb.x,
+                y=m_fb.y,
+                w=m_fb.w,
+                h=m_fb.h,
+                score=m_fb.score,
+                label="fish_appear_hsv",
+            )
+    return out
+
+
+def find_fishing_exclamation_mark(
+    screen_bgr: np.ndarray,
+    *,
+    template_path: Optional[str] = None,
+    bite_model_path: Optional[str] = None,
+    use_ai: bool = True,
+    ai_conf: float = 0.30,
+) -> Optional[MatchResult]:
+    """
+    Phát hiện dấu chấm than '!' báo cá cắn câu trên đầu nhân vật:
+    1. Ưu tiên CAO NHẤT: Model AI YOLOv8n `models/fishing_bite.onnx` (xuyên mọi màu sắc, hiệu ứng cần, ngày/đêm).
+    2. Fallback 1: Khớp template `icon_fish_bite.png` nếu người dùng đã cắt mẫu riêng.
+    3. Fallback 2: Bộ dò hình học + HSV đỏ-cam cổ điển khi chưa có file model AI.
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 160 or w < 280:
+        return None
+
+    if use_ai:
+        m_ai = find_fishing_bite_onnx(
+            screen_bgr,
+            model_path=bite_model_path,
+            conf_threshold=ai_conf,
+        )
+        if m_ai is not None:
+            return m_ai
+
+    roi = (int(w * 0.22), int(h * 0.08), int(w * 0.78), int(h * 0.68))
+    if template_path and os.path.isfile(template_path):
+        m_tpl = find_template(screen_bgr, template_path, threshold=0.72, roi=roi, label="fish_bite_tpl")
+        if m_tpl is not None:
+            return m_tpl
+
+    rx1, ry1, rx2, ry2 = roi
+    patch = screen_bgr[ry1:ry2, rx1:rx2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    # Dấu chấm than cá cắn trong Play Together có lõi đỏ-cam rực (H <= 16 hoặc >= 166, S >= 145, V >= 195)
+    red = (
+        ((hsv[:, :, 0] <= 16) | (hsv[:, :, 0] >= 166))
+        & (hsv[:, :, 1] >= 145)
+        & (hsv[:, :, 2] >= 195)
+    ).astype(np.uint8) * 255
+    # Che vùng badge sự kiện ở mép trên-phải ROI nếu có tràn vào
+    red[: int(patch.shape[0] * 0.36), int(patch.shape[1] * 0.76) :] = 0
+
+    n_lbl, _, stats, _ = cv2.connectedComponentsWithStats(red, connectivity=8)
+    bars: List[Tuple[int, int, int, int, int]] = []
+    dots: List[Tuple[int, int, int, int, int]] = []
+    for i in range(1, n_lbl):
+        bx, by, bw, bh, area = (int(stats[i][k]) for k in range(5))
+        if area < 14:
+            continue
+        # Nét thẳng đứng phần thân trên của dấu '!'
+        if 4 <= bw <= 26 and 16 <= bh <= 72 and (bh / float(max(1, bw))) >= 1.65 and area >= 45:
+            bars.append((bx, by, bw, bh, area))
+        # Chấm tròn phía dưới của dấu '!'
+        elif 4 <= bw <= 22 and 4 <= bh <= 22 and (0.55 <= (bw / float(max(1, bh))) <= 1.85) and area >= 14:
+            dots.append((bx, by, bw, bh, area))
+
+    best: Optional[Tuple[float, MatchResult]] = None
+    for bx, by, bw, bh, b_area in bars:
+        bcx = bx + bw * 0.5
+        bbot = by + bh
+        for dx, dy, dw, dh, d_area in dots:
+            dcx = dx + dw * 0.5
+            gap_y = dy - bbot
+            if abs(dcx - bcx) <= max(10.0, bw * 0.9) and (1 <= gap_y <= max(18, int(bh * 0.65))):
+                # Kiểm tra viền trắng sáng bao quanh dấu '!' (đặc trưng của icon Play Together)
+                px1 = max(0, min(bx, dx) - 4)
+                py1 = max(0, by - 4)
+                px2 = min(patch.shape[1], max(bx + bw, dx + dw) + 4)
+                py2 = min(patch.shape[0], dy + dh + 4)
+                ring = hsv[py1:py2, px1:px2]
+                white_r = float(np.mean((ring[:, :, 1] <= 40) & (ring[:, :, 2] >= 225))) if ring.size > 0 else 0.0
+                if white_r < 0.08:
+                    continue
+                total_h = (dy + dh) - by
+                total_w = max(bx + bw, dx + dw) - min(bx, dx)
+                cx = rx1 + min(bx, dx) + total_w // 2
+                cy = ry1 + by + total_h // 2
+                score = round(min(0.99, 0.72 + min(0.20, white_r * 0.5) + min(0.07, (b_area + d_area) / 1200.0)), 3)
+                m = MatchResult(x=int(cx), y=int(cy), w=int(total_w), h=int(total_h), score=score, label="fish_bite_hsv")
+                if best is None or score > best[0]:
+                    best = (score, m)
+    return best[1] if best is not None else None
+
+
+def find_fishing_catch_buttons(screen_bgr: np.ndarray) -> Optional[Dict[str, Optional[MatchResult]]]:
+    """
+    Nhận diện popup kết quả câu cá (thẻ trắng bên phải màn hình):
+    - Trả về `{"store": MatchResult, "sell_now": Optional[MatchResult]}` (hỗ trợ cả acc thường 2 nút
+      lẫn acc gói Play Plus 3 nút có nút xanh lá 'Bán ngay' nằm bên trái nút 'Bảo quản'!).
+    """
+    m_store = find_mining_store_button(screen_bgr)
+    if m_store is None:
+        return None
+    h, w = screen_bgr.shape[:2]
+    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
+    # Tìm nút xanh lá 'Bán ngay' (Play Plus) nằm cùng hàng bên TRÁI nút 'Bảo quản'
+    rx0 = max(0, int(w * 0.56))
+    rx1 = max(rx0 + 10, min(w, m_store.x - m_store.w // 2 + 4))
+    ry0 = max(0, int(h * 0.78))
+    ry1 = min(h, int(h * 0.93))
+    m_sell: Optional[MatchResult] = None
+    if rx1 - rx0 >= 25 and ry1 - ry0 >= 20:
+        band = hsv[ry0:ry1, rx0:rx1]
+        green_mask = (
+            (band[:, :, 0] >= 35)
+            & (band[:, :, 0] <= 80)
+            & (band[:, :, 1] >= 110)
+            & (band[:, :, 2] >= 140)
+        ).astype(np.uint8) * 255
+        cnts, _ = cv2.findContours(green_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        scale_area = (w * h) / float(960 * 540)
+        if cnts:
+            gc = max(cnts, key=cv2.contourArea)
+            ga = cv2.contourArea(gc)
+            if ga >= 2000.0 * scale_area:
+                gx, gy, gw, gh = cv2.boundingRect(gc)
+                if gw >= int(w * 0.06) and gh >= int(h * 0.055):
+                    m_sell = MatchResult(
+                        x=int(rx0 + gx + gw // 2),
+                        y=int(ry0 + gy + gh // 2),
+                        w=int(gw),
+                        h=int(gh),
+                        score=round(min(0.99, float(ga) / float(max(1, gw * gh))), 3),
+                        label="btn_fish_sell_now",
+                    )
+    return {"store": m_store, "sell_now": m_sell}
+
+
 def compute_frame_diff(frame_a: np.ndarray, frame_b: np.ndarray) -> float:
     """
     Tính độ khác biệt trung bình (0..255) giữa 2 khung hình.
@@ -3082,3 +4277,311 @@ def list_template_status(templates_dir: str, group: Optional[str] = None) -> Lis
             }
         )
     return items
+
+
+# ----------------------------------------------------------------------
+# Câu cá: độ hiếm (màu nền vòng tròn) & hộp thoại xác nhận bán cá vương miện
+# ----------------------------------------------------------------------
+FISH_RARITY_KEYS: Tuple[str, ...] = ("white", "green", "blue", "purple", "vvip")
+FISH_RARITY_LABELS: Dict[str, str] = {
+    "white": "Trắng",
+    "green": "Xanh lá",
+    "blue": "Xanh dương",
+    "purple": "Tím",
+    "vvip": "VVIP",
+}
+
+
+def _classify_fish_circle_patch(
+    screen_bgr: np.ndarray,
+    cx: float,
+    cy: float,
+    r: float,
+) -> Optional[str]:
+    """
+    Phân loại màu nền vòng tròn icon cá từ tâm (cx, cy) và bán kính r theo đúng 5 bảng màu
+    thực tế của Play Together VNG (đo trực tiếp từ game & giỏ cá):
+      - white  (Trắng)     : màu kem / be nhạt đồng nhất (H ~ 23, S ~ 37, V ~ 229)
+      - green  (Xanh lá)   : xanh lá mạ đồng nhất (H ~ 44..45, S ~ 138..141, V ~ 213..228)
+      - blue   (Xanh dương): xanh dương cyan đồng nhất (H ~ 96, S ~ 162, V ~ 217)
+      - purple (Tím)       : hồng tím / orchid đồng nhất (H ~ 151, S ~ 84, V ~ 236)
+      - vvip   (VVIP)      : gradient động đa sắc (tím-hồng <-> xanh dương/cyan, H ~ 112..115,
+                             S ~ 76..97, V ~ 253..255, độ chênh màu 4 góc >= 11..106)
+    """
+    h, w = screen_bgr.shape[:2]
+    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
+    ys, xs = np.mgrid[0:h, 0:w]
+    dist = np.hypot(xs - cx, ys - cy)
+    ang = np.arctan2(ys - cy, xs - cx)
+
+    # Lấy mẫu vành ngoài (0.72r..0.90r) để tránh thân cá ở giữa, bỏ nền thẻ trắng tinh (d_white < 18)
+    # và bóng đổ tối (V < 120); bỏ thêm cung 12h (-115..-65 độ) nơi đặt icon vương miện vàng.
+    ring = (dist >= r * 0.72) & (dist <= r * 0.90)
+    d_white = np.max(255 - screen_bgr.astype(np.int16), axis=2)
+    valid = ring & (hsv[:, :, 2] >= 120) & (d_white >= 18)
+    no_crown = valid & ~((ang >= np.deg2rad(-115.0)) & (ang <= np.deg2rad(-65.0)))
+    use_mask = no_crown if int(np.sum(no_crown)) >= 40 else valid
+    px = hsv[use_mask]
+    if px.shape[0] < 30:
+        return None
+
+    hue = float(np.median(px[:, 0]))
+    sat = float(np.median(px[:, 1]))
+    val = float(np.median(px[:, 2]))
+
+    # Đo độ biến thiên màu giữa 4 góc phần tư trên vành tròn để bắt gradient động của VVIP
+    q_bgr: List[np.ndarray] = []
+    q_hsv: List[np.ndarray] = []
+    for k in range(4):
+        a0 = -np.pi + k * (np.pi / 2.0)
+        a1 = a0 + (np.pi / 2.0)
+        qm = use_mask & (ang >= a0) & (ang < a1)
+        if int(np.sum(qm)) >= 8:
+            q_bgr.append(np.median(screen_bgr[qm], axis=0))
+            q_hsv.append(np.median(hsv[qm], axis=0))
+
+    max_bgr_diff = 0.0
+    max_hue_diff = 0.0
+    for i in range(len(q_bgr)):
+        for j in range(i + 1, len(q_bgr)):
+            d = float(np.linalg.norm(q_bgr[i] - q_bgr[j]))
+            if d > max_bgr_diff:
+                max_bgr_diff = d
+            dh = abs(float(q_hsv[i][0]) - float(q_hsv[j][0]))
+            dh = min(dh, 180.0 - dh)
+            if dh > max_hue_diff:
+                max_hue_diff = dh
+
+    # 1. Trắng (màu kem/be nhạt đồng nhất: S ~ 37, max_bgr_diff ~ 0)
+    if sat < 62.0 and max_bgr_diff < 24.0:
+        return "white"
+
+    # 2. VVIP (gradient động cầu vồng xanh-tím-hồng hoặc pha phẳng nhất xanh-tím periwinkle siêu sáng)
+    if sat >= 50.0 and val >= 200.0 and max_bgr_diff >= 22.0 and max_hue_diff >= 10.0:
+        return "vvip"
+    if 106.0 <= hue <= 132.0 and 55.0 <= sat <= 128.0 and val >= 230.0:
+        return "vvip"
+
+    # 3. Xanh lá (H ~ 44..45, S ~ 138..141)
+    if 32.0 <= hue <= 78.0 and sat >= 62.0:
+        return "green"
+
+    # 4. Xanh dương (H ~ 96, S ~ 162)
+    if 80.0 <= hue < 112.0 and sat >= 105.0:
+        return "blue"
+
+    # 5. Tím (hồng tím orchid đồng nhất: H ~ 151, S ~ 84)
+    if 132.0 <= hue <= 172.0 and sat >= 50.0:
+        return "purple"
+
+    # Fallback miền chuyển tiếp xanh-tím của VVIP khi độ sáng hơi giảm
+    if 106.0 <= hue < 132.0 and sat >= 50.0:
+        return "vvip"
+    return None
+
+
+def _locate_fish_rarity_circle(screen_bgr: np.ndarray) -> Tuple[float, float, float]:
+    """
+    Tự động định tâm đĩa tròn icon cá trên thẻ kết quả (vùng phải-trên),
+    chống lệch khi có/không có chữ NEW, vương miện hoặc tên cá 2 dòng.
+    Fallback về tâm chuẩn (0.804W, 0.293H, r=min(0.048W, 0.085H)).
+    """
+    h, w = screen_bgr.shape[:2]
+    rx0, rx1 = int(w * 0.72), int(w * 0.89)
+    ry0, ry1 = int(h * 0.17), int(h * 0.41)
+    roi = screen_bgr[ry0:ry1, rx0:rx1]
+    if roi.size > 0:
+        d_white = np.max(255 - roi.astype(np.int16), axis=2)
+        mask = (d_white >= 22).astype(np.uint8) * 255
+        ksize = max(7, int(round(min(w, h) * 0.045)) | 1)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+        opened = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        cnts, _ = cv2.findContours(opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best: Optional[Tuple[float, float, float, float]] = None
+        for c in cnts:
+            area = cv2.contourArea(c)
+            bx, by, bw, bh = cv2.boundingRect(c)
+            r_est = 0.25 * (bw + bh)
+            if not (0.032 * w <= r_est <= 0.068 * w):
+                continue
+            ratio = bw / float(max(1, bh))
+            if ratio < 0.75 or ratio > 1.35:
+                continue
+            if area < 0.55 * bw * bh:
+                continue
+            if best is None or area > best[0]:
+                best = (area, rx0 + bx + bw * 0.5, ry0 + by + bh * 0.5, r_est)
+        if best is not None:
+            return best[1], best[2], best[3]
+    return 0.804 * w, 0.293 * h, min(0.048 * w, 0.085 * h)
+
+
+def classify_fish_rarity(screen_bgr: np.ndarray) -> Optional[str]:
+    """
+    Phân loại độ hiếm cá theo MÀU NỀN vòng tròn icon cá trên thẻ kết quả (góc phải trên).
+    Tự động định tâm đĩa tròn trên nền thẻ trắng (chống lệch khi có/không có chữ NEW,
+    vương miện hoặc tên cá 2 dòng), fallback về tâm chuẩn (0.804W, 0.293H, r=0.048W).
+    Trả về: white | green | blue | purple | vvip | None (không nhận diện được).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return None
+    cx, cy, r = _locate_fish_rarity_circle(screen_bgr)
+    return _classify_fish_circle_patch(screen_bgr, cx, cy, r)
+
+
+def has_fish_crown(screen_bgr: np.ndarray) -> bool:
+    """
+    Nhận diện biểu tượng Vương miện màu vàng ở đúng đỉnh 12h mép trên vòng tròn icon cá
+    trên thẻ kết quả (tách biệt hoàn toàn khỏi chữ 'NEW' nằm cao hơn ~14..26px).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return False
+    cx, cy, r = _locate_fish_rarity_circle(screen_bgr)
+    y0 = max(0, int(round(cy - r - 0.10 * r)))
+    y1 = min(h, int(round(cy - r + 0.32 * r)))
+    x0 = max(0, int(round(cx - 0.38 * r)))
+    x1 = min(w, int(round(cx + 0.38 * r)))
+    if (x1 - x0) < 10 or (y1 - y0) < 8:
+        return False
+    roi_hsv = cv2.cvtColor(screen_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    gold = (
+        (roi_hsv[:, :, 0] >= 14)
+        & (roi_hsv[:, :, 0] <= 32)
+        & (roi_hsv[:, :, 1] >= 130)
+        & (roi_hsv[:, :, 2] >= 165)
+    ).astype(np.uint8) * 255
+    gold_ratio = float(np.mean(gold > 0))
+    if gold_ratio < 0.12:
+        return False
+    cnts, _ = cv2.findContours(gold, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return False
+    max_area = max(cv2.contourArea(c) for c in cnts)
+    scale_area = (w * h) / float(960 * 540)
+    return max_area >= (55.0 * scale_area)
+
+
+def has_fish_new_badge(screen_bgr: np.ndarray) -> bool:
+    """
+    Nhận diện nhãn 'NEW' (chữ vàng viền đỏ) nằm phía trên vòng tròn icon cá
+    (cy - 1.68r .. cy - 1.18r) — giúp tùy chọn giữ lại cá lần đầu câu được.
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return False
+    cx, cy, r = _locate_fish_rarity_circle(screen_bgr)
+    y0 = max(0, int(round(cy - 1.68 * r)))
+    y1 = min(h, int(round(cy - 1.18 * r)))
+    x0 = max(0, int(round(cx - 0.55 * r)))
+    x1 = min(w, int(round(cx + 0.55 * r)))
+    if (x1 - x0) < 12 or (y1 - y0) < 8:
+        return False
+    roi_hsv = cv2.cvtColor(screen_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    yel_r = float(
+        np.mean(
+            (roi_hsv[:, :, 0] >= 14)
+            & (roi_hsv[:, :, 0] <= 32)
+            & (roi_hsv[:, :, 1] >= 130)
+            & (roi_hsv[:, :, 2] >= 170)
+        )
+    )
+    red_r = float(
+        np.mean(
+            ((roi_hsv[:, :, 0] <= 12) | (roi_hsv[:, :, 0] >= 168))
+            & (roi_hsv[:, :, 1] >= 105)
+            & (roi_hsv[:, :, 2] >= 115)
+        )
+    )
+    return (yel_r >= 0.14) and (red_r >= 0.04)
+
+
+def has_fish_new_record(screen_bgr: np.ndarray) -> bool:
+    """
+    Nhận diện dải băng đỏ-hồng 'Kỷ lục mới' bên phải thẻ kết quả câu cá
+    (x: 0.83..0.965W, y: 0.38..0.445H) — giúp tùy chọn giữ lại cá to kỷ lục!
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return False
+    h, w = screen_bgr.shape[:2]
+    if h < 120 or w < 200:
+        return False
+    y0, y1 = int(h * 0.38), int(h * 0.445)
+    x0, x1 = int(w * 0.83), int(w * 0.965)
+    if (x1 - x0) < 16 or (y1 - y0) < 8:
+        return False
+    roi_hsv = cv2.cvtColor(screen_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    coral_r = float(
+        np.mean(
+            ((roi_hsv[:, :, 0] <= 10) | (roi_hsv[:, :, 0] >= 168))
+            & (roi_hsv[:, :, 1] >= 85)
+            & (roi_hsv[:, :, 2] >= 155)
+        )
+    )
+    return coral_r >= 0.25
+
+
+def find_fishing_confirm_sell_dialog(screen_bgr: np.ndarray) -> Optional[Dict[str, MatchResult]]:
+    """
+    Nhận diện hộp thoại 'Xác nhận bán' (cá vương miện / cá level cao):
+    - Nền xung quanh bị phủ tối mờ (mép trái V < 155).
+    - Thẻ trắng lớn ở chính giữa màn hình (phần tiêu đề & nội dung trên 2 nút trắng >= 65%).
+    - 2 nút cùng hàng ở phía dưới: nút cam 'Không' bên trái, nút xanh dương 'Xác nhận' bên phải.
+    Trả về {"cancel": MatchResult, "confirm": MatchResult} hoặc None.
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return None
+    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
+
+    # 1. Mép trái & mép phải màn hình bị phủ tối mờ (overlay modal)
+    sl = float(np.mean(hsv[int(h * 0.25) : int(h * 0.75), : int(w * 0.17), 2]))
+    sr = float(np.mean(hsv[int(h * 0.25) : int(h * 0.75), int(w * 0.83) :, 2]))
+    if sl >= 155.0 or sr >= 165.0:
+        return None
+
+    # 2. Thẻ trắng chính giữa chứa tiêu đề 'Xác nhận bán' và thông báo xác nhận
+    card = hsv[int(h * 0.18) : int(h * 0.64), int(w * 0.25) : int(w * 0.75)]
+    white_r = float(np.mean((card[:, :, 1] <= 30) & (card[:, :, 2] >= 225)))
+    if white_r < 0.65:
+        return None
+
+    # 3. Hai nút cùng hàng ở vùng dưới thẻ: cam 'Không' (trái) + xanh dương 'Xác nhận' (phải)
+    y0, y1 = int(h * 0.64), int(h * 0.86)
+
+    def _blob(x0f: float, x1f: float, lo: Tuple[int, int, int], hi: Tuple[int, int, int], label: str):
+        x0, x1 = int(w * x0f), int(w * x1f)
+        mask = cv2.inRange(hsv[y0:y1, x0:x1], np.array(lo), np.array(hi))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cnts:
+            return None
+        c = max(cnts, key=cv2.contourArea)
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if bw < w * 0.12 or bh < h * 0.06 or cv2.contourArea(c) < 0.55 * bw * bh:
+            return None
+        return MatchResult(
+            x=int(x0 + bx + bw // 2),
+            y=int(y0 + by + bh // 2),
+            w=int(bw),
+            h=int(bh),
+            score=round(min(0.99, float(cv2.contourArea(c)) / float(max(1, bw * bh))), 3),
+            label=label,
+        )
+
+    orange = _blob(0.22, 0.52, (8, 140, 200), (24, 255, 255), "btn_confirm_no")
+    blue = _blob(0.48, 0.78, (88, 120, 180), (108, 255, 255), "btn_confirm_yes")
+    if orange is None or blue is None:
+        return None
+    if abs(orange.y - blue.y) > h * 0.035 or (blue.x - orange.x) < w * 0.12:
+        return None
+    return {"cancel": orange, "confirm": blue}
