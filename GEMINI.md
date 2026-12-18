@@ -20,12 +20,14 @@
 - Kiến trúc, bộ ảnh mẫu, thuật toán OpenCV/ONNX, hệ thống bẫy kỹ thuật và quy trình test/build lưu trong skill `ldplayer-playtogether-fsm`.
 
 ## 3. Khôi phục cấu hình toàn máy từ thư mục dự án
-Nếu đổi máy hoặc cài lại hệ điều hành, chạy lệnh PowerShell sau để khôi phục toàn bộ Rule và 2 Skill toàn cục:
+Nếu đổi máy hoặc cài lại hệ điều hành, chạy lệnh PowerShell sau để khôi phục toàn bộ Rule và 3 Skill toàn cục:
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\vng-auto-redeem" | Out-Null
 New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\ldplayer-playtogether-fsm" | Out-Null
+New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills\pe-nuitka-binary-analysis" | Out-Null
 
 Copy-Item "C:\Users\ACER\Documents\Antigravity-study-app\auto-login\.agents\skills\vng-auto-redeem\SKILL.md" "$HOME\.gemini\config\skills\vng-auto-redeem\SKILL.md" -Force
 Copy-Item "C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller\.agents\skills\ldplayer-playtogether-fsm\SKILL.md" "$HOME\.gemini\config\skills\ldplayer-playtogether-fsm\SKILL.md" -Force
+Copy-Item "C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller\.agents\skills\pe-nuitka-binary-analysis\SKILL.md" "$HOME\.gemini\config\skills\pe-nuitka-binary-analysis\SKILL.md" -Force
 Copy-Item "C:\Users\ACER\Documents\Antigravity-study-app\ldplayer-controller\GEMINI.md" "$HOME\.gemini\config\GEMINI.md" -Force
 ```

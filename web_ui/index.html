@@ -824,8 +824,8 @@
     <div class="bg-surface-container-low border border-outline-variant rounded-xl w-full max-w-xl p-5 flex flex-col gap-3.5 shadow-2xl max-h-[92vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng C — Tự động Câu cá (AI Lọc bóng)</h3>
-          <p class="text-[11px] text-on-surface-variant">Model ONNX ngoài trong <span class="font-mono-code">models/fishing/</span> • Canh chấm than '!' tốc độ cao • Tự sửa cần &amp; dọn popup 24/7</p>
+          <h3 class="text-[15px] font-semibold text-on-surface">Cấu hình Chức năng C — Tự động Câu cá (RAM Sensor + AI Lọc bóng)</h3>
+          <p class="text-[11px] text-on-surface-variant">Đọc RAM Read-Only (không cần dấu '!', kéo Cá khổng lồ/Cá choáng chuẩn) • Tự mở Gói thẻ 3 bước • Fallback Vision 24/7</p>
         </div>
         <button id="btn-close-c-modal" class="text-on-surface-variant hover:text-on-surface" type="button">
           <span class="material-symbols-outlined">close</span>
@@ -873,6 +873,31 @@
           <label class="block text-[11px] text-on-surface-variant mb-1">Chu kỳ xả RAM tab Câu cá (phút, 0=tắt)</label>
           <input id="cfgfish-reboot-min" type="number" min="0" max="720" class="w-full h-8 px-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface" />
         </div>
+        <div class="col-span-2 rounded-lg bg-emerald-500/10 border border-emerald-400/35 p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <label class="flex items-center gap-2 cursor-pointer select-none">
+              <input id="cfgfish-use-memory" type="checkbox" class="w-4 h-4 rounded accent-emerald-400 cursor-pointer" />
+              <div>
+                <div class="text-[12px] font-semibold text-emerald-200">Cảm biến Đọc RAM Read-Only (Không cần đọc dấu '!')</div>
+                <div class="text-[10px] text-emerald-200/75">Đọc thẳng trạng thái game + Cá choáng (spam 50ms) từ tiến trình LDPlayer • Tự fallback Vision nếu lỗi</div>
+              </div>
+            </label>
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] text-on-surface-variant">Delay kéo (ms):</span>
+              <input id="cfgfish-pull-delay" type="number" min="0" max="1500" step="10" class="w-20 h-7 px-2 rounded bg-surface-container-lowest border border-outline-variant font-mono-code text-on-surface text-[11px]" />
+            </div>
+          </div>
+          <div class="flex items-center gap-4 flex-wrap pt-1.5 border-t border-emerald-400/20 text-[11px]">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-fast-filter" type="checkbox" class="w-3.5 h-3.5 rounded accent-cyan-400 cursor-pointer" />
+              <span class="text-cyan-200 font-medium">Lọc bóng nhanh (bỏ ngay 1 nhịp nếu conf ≥ 0.72)</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-auto-capture" type="checkbox" class="w-3.5 h-3.5 rounded accent-fuchsia-400 cursor-pointer" />
+              <span class="text-fuchsia-200 font-medium">Tự lưu ảnh Cá Tím / VVIP / Khổng lồ</span>
+            </label>
+          </div>
+        </div>
         <div class="col-span-2 rounded-lg bg-surface-container-lowest border border-outline-variant/50 p-3 flex flex-col gap-2">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <span class="text-[12px] font-semibold text-amber-200">Tùy chọn Bán ngay / Giữ cá (áp dụng khi chọn 'Bán ngay P+')</span>
@@ -916,6 +941,10 @@
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input id="cfgfish-keep-record" type="checkbox" class="w-3.5 h-3.5 rounded accent-rose-400 cursor-pointer" />
               <span class="text-rose-300 font-medium">Luôn giữ Kỷ lục mới (cá to)</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="cfgfish-keep-giant" type="checkbox" class="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer" />
+              <span class="text-emerald-300 font-medium">Luôn giữ Cá khổng lồ (RAM)</span>
             </label>
           </div>
         </div>
@@ -1505,7 +1534,7 @@
           <div class="rounded-lg bg-surface-container-lowest border border-outline-variant/40 px-3 py-2 flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2 font-mono-code text-[11px]">
               <span class="text-outline">Trạng thái / Map:</span>
-              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-cyan-500/20 text-cyan-200' : 'bg-surface-container text-on-surface-variant'} font-semibold">${escapeHtml(fiSum.phase || fiStat.state || 'IDLE')} • ${escapeHtml(fiCfg.model_name || 'all')}</span>
+              <span class="px-1.5 py-0.5 rounded ${on ? 'bg-cyan-500/20 text-cyan-200' : 'bg-surface-container text-on-surface-variant'} font-semibold">${fiSum.sensor_mode === 'memory' || (fiCfg.use_memory_sensor !== false && !on) ? 'RAM' : 'VIS'} • ${escapeHtml(fiSum.phase || fiStat.state || 'IDLE')} • ${escapeHtml(fiCfg.model_name || 'all')}</span>
             </div>
             <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-code text-[11px] pt-0.5">
               <div class="flex items-center justify-between gap-1">
@@ -1514,7 +1543,7 @@
               </div>
               <div class="flex items-center justify-between gap-1">
                 <span class="text-outline">Đã lọc:</span>
-                <span class="text-amber-300 font-semibold">${fiSum.shadows_skipped || 0}</span>
+                <span class="text-amber-300 font-semibold">${fiSum.shadows_skipped || 0}${(fiSum.cards_opened || 0) > 0 ? ` <span class="text-[10px] text-sky-300">• Thẻ ${fiSum.cards_opened}</span>` : ''}</span>
               </div>
               <div class="flex items-center justify-between gap-1">
                 <span class="text-outline">Thành công:</span>
@@ -1558,7 +1587,10 @@
               </div>
             ` : ''}
             <div class="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/25">
-              <span class="text-[11px] text-on-surface-variant">Model Map:</span>
+              <label class="flex items-center gap-1.5 cursor-pointer select-none" title="Đọc thẳng trạng thái game từ RAM LDPlayer — không cần nhìn dấu '!'">
+                <input type="checkbox" ${fiCfg.use_memory_sensor !== false ? 'checked' : ''} onchange="quickToggleFishingMemory(this.checked)" class="w-3.5 h-3.5 rounded accent-emerald-400 cursor-pointer" />
+                <span class="text-[11px] font-medium ${fiCfg.use_memory_sensor !== false ? 'text-emerald-300' : 'text-on-surface-variant'}">Đọc RAM (0 dấu '!')</span>
+              </label>
               <select onchange="quickSetFishingModel(this.value)" class="h-6 px-2 rounded bg-surface-container border border-outline-variant/50 text-[11px] text-cyan-200 font-medium cursor-pointer">
                 ${(fiModels.length ? fiModels : [{name: fiCfg.model_name || 'all', label: fiCfg.model_name || 'all'}]).map(mm =>
                   `<option value="${escapeHtml(mm.name)}" ${(fiCfg.model_name || 'all') === mm.name ? 'selected' : ''}>${escapeHtml(mm.label || mm.name)}</option>`
@@ -1583,6 +1615,7 @@
               const allK = ['white', 'green', 'blue', 'purple', 'vvip'];
               const sellSet = new Set(Array.isArray(fiCfg.sell_rarities) ? fiCfg.sell_rarities : allK);
               const keepList = allK.filter(k => !sellSet.has(k)).map(k => rLabels[k]);
+              if (fiCfg.keep_giant_fish !== false) keepList.push('Khổng lồ');
               if (fiCfg.keep_crown) keepList.push('V.Miện');
               if (fiCfg.keep_new) keepList.push('NEW');
               if (fiCfg.keep_new_record) keepList.push('Kỷ lục');
@@ -2759,6 +2792,10 @@
         document.getElementById('cfgfish-rx').value = fi.reel_x ?? 845;
         document.getElementById('cfgfish-ry').value = fi.reel_y ?? 424;
         document.getElementById('cfgfish-reboot-min').value = fi.auto_reboot_interval_min ?? 360;
+        document.getElementById('cfgfish-use-memory').checked = fi.use_memory_sensor !== false;
+        document.getElementById('cfgfish-pull-delay').value = fi.pull_delay_ms ?? 0;
+        document.getElementById('cfgfish-fast-filter').checked = fi.fast_shadow_filter !== false;
+        document.getElementById('cfgfish-auto-capture').checked = fi.auto_capture_rare !== false;
         document.getElementById('cfgfish-enable-filter').checked = fi.enable_shadow_filter !== false;
         const sellRar = new Set(Array.isArray(fi.sell_rarities) ? fi.sell_rarities : ['white', 'green', 'blue', 'purple', 'vvip']);
         document.querySelectorAll('#cfgfish-sell-rarity-row input[data-sell-rarity]').forEach(el => {
@@ -2767,6 +2804,7 @@
         document.getElementById('cfgfish-keep-crown').checked = !!fi.keep_crown;
         document.getElementById('cfgfish-keep-new').checked = !!fi.keep_new;
         document.getElementById('cfgfish-keep-record').checked = !!fi.keep_new_record;
+        document.getElementById('cfgfish-keep-giant').checked = fi.keep_giant_fish !== false;
         renderFishingShadowCheckboxes(fi.allowed_shadows || (appState.fishing_shadow_classes || []));
         document.getElementById('config-c-modal').classList.remove('hidden');
         return;
@@ -2900,6 +2938,12 @@
       if (res.state) renderState(res.state);
     }
 
+    async function quickToggleFishingMemory(enabled) {
+      const res = await api('/api/feature/config', 'POST', { id: 'C', use_memory_sensor: !!enabled });
+      if (res.state) renderState(res.state);
+      showToast(enabled ? 'Đã BẬT cảm biến Đọc RAM (không cần dấu !)' : 'Đã TẮT đọc RAM (dùng Vision thuần)', 'ok');
+    }
+
     async function quickSetFishingCatchAction(action) {
       const res = await api('/api/feature/config', 'POST', { id: 'C', catch_action: action });
       if (res.state) renderState(res.state);
@@ -2926,6 +2970,7 @@
         keep_crown: document.getElementById('cfgfish-keep-crown').checked,
         keep_new: document.getElementById('cfgfish-keep-new').checked,
         keep_new_record: document.getElementById('cfgfish-keep-record').checked,
+        keep_giant_fish: document.getElementById('cfgfish-keep-giant').checked,
         max_fish: parseInt(document.getElementById('cfgfish-max-fish').value, 10) || 0,
         shadow_conf: parseFloat(document.getElementById('cfgfish-conf').value) || 0.45,
         cast_x: parseInt(document.getElementById('cfgfish-cx').value, 10) || 763,
@@ -2933,6 +2978,10 @@
         reel_x: parseInt(document.getElementById('cfgfish-rx').value, 10) || 845,
         reel_y: parseInt(document.getElementById('cfgfish-ry').value, 10) || 424,
         auto_reboot_interval_min: Math.max(0, parseFloat(document.getElementById('cfgfish-reboot-min').value) || 0),
+        use_memory_sensor: document.getElementById('cfgfish-use-memory').checked,
+        pull_delay_ms: Math.max(0, Math.min(1500, parseInt(document.getElementById('cfgfish-pull-delay').value, 10) || 0)),
+        fast_shadow_filter: document.getElementById('cfgfish-fast-filter').checked,
+        auto_capture_rare: document.getElementById('cfgfish-auto-capture').checked,
         enable_shadow_filter: document.getElementById('cfgfish-enable-filter').checked,
         allowed_shadows: checkedShadows,
       });

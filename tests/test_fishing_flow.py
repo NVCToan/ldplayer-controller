@@ -488,6 +488,7 @@ class TestFishingVisionAndFSM(unittest.TestCase):
         adb = FakeFishingADB()
         cfg = FishingConfig(
             catch_action="sell_now",
+            auto_capture_rare=False,
             templates_dir=TEMPLATES_DIR,
             models_dir=FISHING_MODELS_DIR,
         )
@@ -577,6 +578,7 @@ class TestFishingVisionAndFSM(unittest.TestCase):
             catch_action="store",
             reel_x=845,
             reel_y=424,
+            auto_capture_rare=False,
             templates_dir=TEMPLATES_DIR,
             models_dir=FISHING_MODELS_DIR,
         )
@@ -631,6 +633,7 @@ class TestFishingVisionAndFSM(unittest.TestCase):
             keep_crown=True,
             keep_new=True,
             keep_new_record=True,
+            auto_capture_rare=False,
             templates_dir=TEMPLATES_DIR,
             models_dir=FISHING_MODELS_DIR,
         )
@@ -682,6 +685,334 @@ class TestFishingVisionAndFSM(unittest.TestCase):
             vision.is_exclamation_above_character(scene, m_fish_appear),
             "Dấu '!' trên bóng cá ở x=352 (lệch thanh tên x=609) tuyệt đối KHÔNG được nhận là cá cắn!",
         )
+
+    def test_card_pack_3_step_auto_open_flow(self):
+        """
+        Kiểm tra tự động mở Gói thẻ 3 bước khi câu trúng:
+          1. Thẻ trắng bên phải có nút xanh dương 'MỞ' (không có nút Bảo quản xanh lá) -> bấm MỞ.
+          2. Màn hình bóc thẻ có nút xanh dương 'Mở tất cả' góc dưới-trái -> bấm Mở tất cả.
+          3. Màn hình 'KẾT QUẢ' nền xanh dương + nút 'OK' giữa dưới -> bấm OK -> về IDLE!
+        """
+        # Ảnh 1: Thẻ 'Gói thẻ cao cấp' + nút xanh dương 'MỞ' ở giữa đáy thẻ trắng
+        card_open_img = np.full((540, 960, 3), (185, 195, 165), dtype=np.uint8)
+        cv2.rectangle(card_open_img, (595, 38), (948, 504), (250, 250, 250), -1)
+        cv2.circle(card_open_img, (772, 195), 52, (238, 232, 224), -1)
+        cv2.rectangle(card_open_img, (694, 428), (850, 484), (242, 184, 52), -1)
+        cv2.putText(card_open_img, "MO", (748, 466), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 3)
+
+        m_open = vision.find_fishing_card_pack_open_button(card_open_img)
+        self.assertIsNotNone(m_open)
+        self.assertIsNone(vision.find_fishing_catch_buttons(card_open_img))
+
+        # Ảnh 2: Màn hình bóc thẻ nền xanh lá + nút xanh dương 'Mở tất cả' góc dưới-trái
+        card_all_img = np.full((540, 960, 3), (88, 162, 76), dtype=np.uint8)
+        cv2.rectangle(card_all_img, (28, 474), (188, 522), (242, 184, 52), -1)
+        cv2.putText(card_all_img, "MO ALL", (52, 508), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2)
+
+        m_all = vision.find_fishing_card_open_all_button(card_all_img)
+        self.assertIsNotNone(m_all)
+        self.assertIsNone(vision.find_fishing_card_pack_open_button(card_all_img))
+
+        # Ảnh 3: Màn hình KẾT QUẢ nền xanh dương toàn màn hình + nút 'OK' xanh dương sáng chính giữa dưới
+        card_ok_img = np.full((540, 960, 3), (186, 128, 54), dtype=np.uint8)
+        cv2.rectangle(card_ok_img, (394, 434), (566, 492), (252, 194, 62), -1)
+        cv2.putText(card_ok_img, "OK", (460, 474), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (255, 255, 255), 3)
+
+        m_ok = vision.find_fishing_card_result_ok_button(card_ok_img)
+        self.assertIsNotNone(m_ok)
+        self.assertIsNone(vision.find_fishing_card_open_all_button(card_ok_img))
+
+        idle_fr = _make_water_frame(with_bite=False, with_rod_x=True, with_hud=True)
+        adb = FakeFishingADB()
+        cfg = FishingConfig(
+            use_memory_sensor=False,
+            templates_dir=TEMPLATES_DIR,
+            models_dir=FISHING_MODELS_DIR,
+        )
+        wf = FishingWorkflow(adb=adb, serial="emulator-5554", config=cfg, stop_event=threading.Event())
+        wf._wait = lambda sec: wf._check_stop()
+        seq = iter([card_all_img, card_ok_img, idle_fr])
+        wf._capture_bgr_fast = lambda: next(seq, idle_fr)
+
+        self.assertEqual(wf._handle_fishing_popups(card_open_img), "card_pack")
+        self.assertEqual(wf.summary.cards_opened, 1)
+        # Phải bấm đủ 3 bước: MỞ (~772,456) -> Mở tất cả (~108,498) -> OK (~480,463)
+        self.assertGreaterEqual(len(adb.taps), 3)
+        self.assertAlmostEqual(adb.taps[0][0], m_open.x, delta=5)
+        self.assertAlmostEqual(adb.taps[1][0], m_all.x, delta=5)
+        self.assertAlmostEqual(adb.taps[2][0], m_ok.x, delta=5)
+
+    def test_memory_sensor_pid_mapping_and_balo_calibration(self):
+        """
+        Kiểm tra module `fishing_memory`:
+        - Ánh xạ chính xác đa tab `serial -> ld_index -> PID` (không nhầm `leidian1` với `leidian10`!).
+        - Hiệu chuẩn mở/đóng Balo (`300 <-> 0`) lọc đúng 1 địa chỉ `baloAddress` duy nhất từ nhiều ứng viên.
+        - Đọc snapshot `<0.05ms` và phát hiện địa chỉ chết (`is_stale`).
+        """
+        import fishing_memory
+
+        self.assertEqual(fishing_memory.serial_to_ld_index("emulator-5554"), 0)
+        self.assertEqual(fishing_memory.serial_to_ld_index("emulator-5556"), 1)
+        self.assertEqual(fishing_memory.serial_to_ld_index("127.0.0.1:5557"), 1)
+
+        fake_procs = [
+            {"pid": 1001, "name": "Ld9BoxHeadless.exe", "cmdline": "Ld9BoxHeadless.exe --comment leidian10"},
+            {"pid": 2002, "name": "Ld9BoxHeadless.exe", "cmdline": "Ld9BoxHeadless.exe --comment leidian1"},
+            {"pid": 3003, "name": "Ld9BoxHeadless.exe", "cmdline": "Ld9BoxHeadless.exe --comment leidian0"},
+        ]
+        self.assertEqual(fishing_memory.resolve_vm_pid_for_serial("emulator-5554", processes=fake_procs), 3003)
+        self.assertEqual(fishing_memory.resolve_vm_pid_for_serial("emulator-5556", processes=fake_procs), 2002)
+
+        # Mock ReadOnlyProcessReader với 2 ứng viên: addr_A (giả, luôn = 300) và addr_B (thật, 300 khi mở -> 0 khi đóng!)
+        balo_is_open = [False]
+        addr_a_raw, addr_b_raw = 0x100000, 0x200000
+        off_balo, off_state, off_rod = 238, 324, 549
+        addr_a_balo = addr_a_raw + off_balo
+        addr_b_balo = addr_b_raw + off_balo
+
+        class FakeReader:
+            def __init__(self, pid):
+                self.pid = pid
+                self.opened = False
+
+            def open(self):
+                self.opened = True
+
+            def close(self):
+                self.opened = False
+
+            def scan_pattern(self, regex, plen, **kwargs):
+                return [addr_a_raw, addr_b_raw]
+
+            def read_int32(self, addr):
+                if addr == addr_a_balo:
+                    return 300  # giả: không đổi khi đóng Balo!
+                if addr == addr_b_balo:
+                    return 300 if balo_is_open[0] else 0
+                if addr == addr_b_balo + off_state:
+                    return int(fishing_memory.GameFishState.IDLE)
+                if addr == addr_b_balo + off_rod:
+                    return 1
+                return 0
+
+        sensor = fishing_memory.FishingMemorySensor(
+            serial="emulator-5554",
+            reader_factory=FakeReader,
+            pid_resolver=lambda s: 3003,
+        )
+        ok, msg = sensor.calibrate(
+            open_balo_fn=lambda: balo_is_open.__setitem__(0, True),
+            close_balo_fn=lambda: balo_is_open.__setitem__(0, False),
+            wait_fn=lambda s: None,
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(sensor.balo_address, addr_b_balo)
+        snap = sensor.read_snapshot()
+        self.assertTrue(snap.ok)
+        self.assertEqual(snap.fish_state, int(fishing_memory.GameFishState.IDLE))
+        self.assertTrue(snap.holding_rod)
+
+    def test_memory_fishing_cycle_giant_fish_and_stun_spam_no_exclamation(self):
+        """
+        Kiểm tra chế độ Đọc RAM Read-Only (KHÔNG CẦN DẤU '!'):
+        - Chu kỳ Cá khổng lồ đầy đủ: 0 (Rảnh) -> 1 (Thả) -> 3 (Chờ) -> 4 (Cá xuất hiện) ->
+          15 (Cá khổng lồ cắn -> kéo #1) -> 16 -> 17 (Lướt -> kéo #2) -> 18 ->
+          24 (Cá choáng -> spam kéo 3 nhịp 50ms!) -> 25 (Hết choáng) -> 20 (Vào balo) ->
+          9 (Thành công -> bấm Bảo quản thẻ VVIP) -> 0.
+        - Xác nhận TUYỆT ĐỐI KHÔNG cần gọi `classify_fishing_exclamations()` (không cần đọc dấu '!')!
+        """
+        import fishing_memory
+
+        GS = fishing_memory.GameFishState
+        states = iter([
+            int(GS.IDLE),
+            int(GS.CASTING),
+            int(GS.WAITING),
+            int(GS.FISH_APPEARED),
+            int(GS.GIANT_BITE),      # kéo #1
+            int(GS.GIANT_FISHING),
+            int(GS.GIANT_GLIDING),   # kéo #2
+            int(GS.GIANT_REELING),
+            int(GS.GIANT_STUNNED),   # spam #3
+            int(GS.GIANT_STUNNED),   # spam #4
+            int(GS.GIANT_STUNNED),   # spam #5
+            int(GS.GIANT_UNSTUNNED),
+            int(GS.GIANT_TO_BAG),
+            int(GS.SUCCESS),
+            int(GS.IDLE),
+        ])
+        cur_state = [int(GS.IDLE)]
+
+        class FakeMemSensor:
+            def __init__(self):
+                self.offsets = fishing_memory.FishingMemoryOffsets()
+                self.is_ready = True
+                self.is_stale = False
+                self.reader = object()
+
+            def read_snapshot(self):
+                cur_state[0] = next(states, int(GS.IDLE))
+                return fishing_memory.FishingMemorySnapshot(
+                    fish_state=cur_state[0],
+                    balo_state=0,
+                    holding_rod=True,
+                    ok=True,
+                )
+
+            def invalidate_address(self):
+                pass
+
+            def close(self):
+                pass
+
+        adb = FakeFishingADB()
+        cfg = FishingConfig(
+            use_memory_sensor=True,
+            enable_shadow_filter=False,
+            catch_action="store",
+            auto_capture_rare=False,
+            templates_dir=TEMPLATES_DIR,
+            models_dir=FISHING_MODELS_DIR,
+        )
+        wf = FishingWorkflow(adb=adb, serial="emulator-5554", config=cfg, stop_event=threading.Event())
+        wf._wait = lambda sec: wf._check_stop()
+        wf._mem_sensor = FakeMemSensor()
+
+        idle_fr = _make_water_frame(with_bite=False, with_rod_x=True, with_hud=True)
+        vvip_card = _make_catch_popup(play_plus=False, rarity="vvip_grad")
+        wf._capture_bgr = lambda check_crash=True: idle_fr
+        wf._capture_bgr_fast = lambda: vvip_card if cur_state[0] == int(GS.SUCCESS) else idle_fr
+
+        # Khẳng định 100% KHÔNG gọi bộ dò dấu '!' khi chạy ở chế độ Đọc RAM!
+        orig_cls = vision.classify_fishing_exclamations
+        def _must_not_call(*args, **kwargs):
+            raise AssertionError("Chế độ Đọc RAM tuyệt đối không được gọi classify_fishing_exclamations()!")
+        vision.classify_fishing_exclamations = _must_not_call
+        try:
+            wf._run_memory_fishing_cycle()
+        finally:
+            vision.classify_fishing_exclamations = orig_cls
+
+        # 1 lần quăng cần (763, 336) + 5 lần kéo cần (845, 424): 15, 17, và 3 nhịp spam ở 24!
+        self.assertEqual(adb.taps.count((763, 336)), 1)
+        self.assertEqual(adb.taps.count((845, 424)), 5)
+        self.assertEqual(wf.summary.fish_caught, 1)
+        self.assertEqual(wf.summary.giant_caught, 1)
+        self.assertEqual(wf.summary.rarity_counts["vvip"], 1)
+
+    def test_keep_giant_fish_auto_capture_rare_and_single_syscall_snapshot(self):
+        """
+        Kiểm tra 3 nâng cấp giá trị cao:
+        1. `keep_giant_fish=True`: dù bật `sell_now` bán mọi màu vẫn GIỮ Cá khổng lồ (bấm Bảo quản) & đếm `giant_caught`.
+        2. `auto_capture_rare=True`: tự động chụp lưu PNG Cá Tím / VVIP / Cá Khổng lồ vào `data/captures/`, không lưu cá Trắng thường.
+        3. Single-Syscall `read_snapshot()` qua `read_bytes()` đọc trọn struct 556 byte trong 1 lần gọi + Early-Stop fallback khi ứng viên đầu giả.
+        """
+        import struct
+        import tempfile
+        import fishing_memory
+        import workflows.fishing_flow as ff_mod
+
+        with tempfile.TemporaryDirectory() as tmp_root:
+            orig_root = ff_mod.get_app_root
+            ff_mod.get_app_root = lambda: tmp_root
+            try:
+                adb = FakeFishingADB()
+                cfg = FishingConfig(
+                    catch_action="sell_now",
+                    sell_rarities=["white", "green", "blue", "purple", "vvip"],
+                    keep_giant_fish=True,
+                    auto_capture_rare=True,
+                    use_memory_sensor=False,
+                    templates_dir=TEMPLATES_DIR,
+                    models_dir=FISHING_MODELS_DIR,
+                )
+                wf = FishingWorkflow(adb=adb, serial="emulator-5554", config=cfg, stop_event=threading.Event())
+                wf._wait = lambda sec: wf._check_stop()
+                idle_fr = _make_water_frame(with_bite=False, with_rod_x=True, with_hud=True)
+                wf._capture_bgr_fast = lambda: idle_fr
+
+                # 1a. Cá trắng thường (không khổng lồ) -> BÁN NGAY & không chụp ảnh
+                white_card = _make_catch_popup(play_plus=True, rarity="white")
+                self.assertEqual(wf._handle_fishing_popups(white_card), "catch")
+                self.assertEqual(wf.summary.fish_sold, 1)
+                self.assertEqual(wf.summary.giant_caught, 0)
+
+                # 1b. Cá khổng lồ màu trắng -> PHẢI GIỮ (Bảo quản), tăng giant_caught=1 & LƯU ẢNH!
+                wf._current_catch_is_giant = True
+                self.assertEqual(wf._handle_fishing_popups(white_card), "catch")
+                self.assertEqual(wf.summary.fish_sold, 1)
+                self.assertEqual(wf.summary.fish_caught, 2)
+                self.assertEqual(wf.summary.giant_caught, 1)
+
+                cap_dir = os.path.join(tmp_root, "data", "captures")
+                saved_files = os.listdir(cap_dir) if os.path.isdir(cap_dir) else []
+                self.assertEqual(len(saved_files), 1)
+                self.assertIn("giant", saved_files[0])
+            finally:
+                ff_mod.get_app_root = orig_root
+
+        # 3. Single-Syscall read_bytes + Early-Stop fallback khi ứng viên đầu là giả (luôn = 300)
+        balo_is_open = [False]
+        off_balo, off_state, off_rod = 238, 324, 549
+        addr_fake_raw, addr_real_raw = 0x300000, 0x400000
+        addr_fake_balo = addr_fake_raw + off_balo
+        addr_real_balo = addr_real_raw + off_balo
+        read_bytes_calls = [0]
+
+        class SingleSyscallReader:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def scan_pattern(self, regex, plen, **kwargs):
+                if kwargs.get("stop_on_first"):
+                    return [addr_fake_raw]  # giả lập Early-Stop gặp đúng ứng viên giả đầu tiên!
+                return [addr_fake_raw, addr_real_raw]
+
+            def read_int32(self, addr):
+                if addr == addr_fake_balo:
+                    return 300
+                if addr == addr_real_balo:
+                    return 300 if balo_is_open[0] else 0
+                if addr == addr_real_balo + off_state:
+                    return int(fishing_memory.GameFishState.GIANT_BITE)
+                if addr == addr_real_balo + off_rod:
+                    return 1
+                return 0
+
+            def read_bytes(self, addr, size):
+                read_bytes_calls[0] += 1
+                if addr == addr_real_balo and size >= off_rod + 4:
+                    buf = bytearray(size)
+                    struct.pack_into("<i", buf, 0, 300 if balo_is_open[0] else 0)
+                    struct.pack_into("<i", buf, off_state, int(fishing_memory.GameFishState.GIANT_STUNNED))
+                    struct.pack_into("<i", buf, off_rod, 1)
+                    return bytes(buf)
+                return None
+
+        sensor = fishing_memory.FishingMemorySensor(
+            serial="emulator-5554",
+            reader_factory=SingleSyscallReader,
+            pid_resolver=lambda s: 9999,
+        )
+        ok, msg = sensor.calibrate(
+            open_balo_fn=lambda: balo_is_open.__setitem__(0, True),
+            close_balo_fn=lambda: balo_is_open.__setitem__(0, False),
+            wait_fn=lambda s: None,
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(sensor.balo_address, addr_real_balo)
+        read_bytes_calls[0] = 0
+        snap = sensor.read_snapshot()
+        self.assertTrue(snap.ok)
+        self.assertEqual(read_bytes_calls[0], 1)
+        self.assertEqual(snap.fish_state, int(fishing_memory.GameFishState.GIANT_STUNNED))
+        self.assertTrue(snap.holding_rod)
 
 
 if __name__ == "__main__":

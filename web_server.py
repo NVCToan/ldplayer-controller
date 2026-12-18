@@ -413,6 +413,11 @@ class ControllerEngine:
                         "cast_y": fi.cast_y,
                         "reel_x": fi.reel_x,
                         "reel_y": fi.reel_y,
+                        "use_memory_sensor": bool(fi.use_memory_sensor),
+                        "pull_delay_ms": int(fi.pull_delay_ms),
+                        "fast_shadow_filter": bool(fi.fast_shadow_filter),
+                        "keep_giant_fish": bool(fi.keep_giant_fish),
+                        "auto_capture_rare": bool(fi.auto_capture_rare),
                         "auto_reboot_ram_percent": fi.auto_reboot_ram_percent,
                         "auto_reboot_interval_min": fi.auto_reboot_interval_min,
                         "auto_recover_disconnect": fi.auto_recover_disconnect,
@@ -668,7 +673,7 @@ class ControllerEngine:
             cfg.sell_rarities = [
                 str(r).strip().lower() for r in data["sell_rarities"] if str(r).strip().lower() in valid_r
             ]
-        for key in ("keep_crown", "keep_new", "keep_new_record"):
+        for key in ("keep_crown", "keep_new", "keep_new_record", "keep_giant_fish"):
             if key in data:
                 setattr(cfg, key, bool(data[key]))
         if "allowed_shadows" in data and isinstance(data["allowed_shadows"], list):
@@ -676,7 +681,7 @@ class ControllerEngine:
             cleaned = [str(s).strip().lower() for s in data["allowed_shadows"] if str(s).strip().lower() in valid_set]
             if cleaned:
                 cfg.allowed_shadows = cleaned
-        for key in ("rod_slot", "max_fish", "skip_confirm_hits", "cast_x", "cast_y", "reel_x", "reel_y"):
+        for key in ("rod_slot", "max_fish", "skip_confirm_hits", "cast_x", "cast_y", "reel_x", "reel_y", "pull_delay_ms"):
             if key in data and data[key] is not None and str(data[key]).strip() != "":
                 val = int(data[key])
                 if key == "rod_slot":
@@ -685,6 +690,8 @@ class ControllerEngine:
                     val = max(0, min(50000, val))
                 elif key == "skip_confirm_hits":
                     val = max(1, min(5, val))
+                elif key == "pull_delay_ms":
+                    val = max(0, min(1500, val))
                 setattr(cfg, key, val)
         for key in ("shadow_conf", "cast_timeout_sec", "shadow_scan_interval_sec", "auto_reboot_ram_percent", "auto_reboot_interval_min"):
             if key in data and data[key] is not None and str(data[key]).strip() != "":
@@ -700,7 +707,7 @@ class ControllerEngine:
                 elif key == "auto_reboot_interval_min":
                     val = max(0.0, min(720.0, val))
                 setattr(cfg, key, val)
-        for key in ("enable_shadow_filter", "auto_recover_disconnect"):
+        for key in ("enable_shadow_filter", "auto_recover_disconnect", "use_memory_sensor", "fast_shadow_filter", "auto_capture_rare"):
             if key in data:
                 setattr(cfg, key, bool(data[key]))
 
@@ -831,6 +838,11 @@ class ControllerEngine:
                 cast_y=self.default_fishing_cfg.cast_y,
                 reel_x=self.default_fishing_cfg.reel_x,
                 reel_y=self.default_fishing_cfg.reel_y,
+                use_memory_sensor=self.default_fishing_cfg.use_memory_sensor,
+                pull_delay_ms=self.default_fishing_cfg.pull_delay_ms,
+                fast_shadow_filter=self.default_fishing_cfg.fast_shadow_filter,
+                keep_giant_fish=self.default_fishing_cfg.keep_giant_fish,
+                auto_capture_rare=self.default_fishing_cfg.auto_capture_rare,
                 auto_reboot_ram_percent=self.default_fishing_cfg.auto_reboot_ram_percent,
                 auto_reboot_interval_min=self.default_fishing_cfg.auto_reboot_interval_min,
                 auto_recover_disconnect=self.default_fishing_cfg.auto_recover_disconnect,
@@ -1693,6 +1705,11 @@ class ControllerEngine:
                 cast_y=fi.cast_y,
                 reel_x=fi.reel_x,
                 reel_y=fi.reel_y,
+                use_memory_sensor=fi.use_memory_sensor,
+                pull_delay_ms=fi.pull_delay_ms,
+                fast_shadow_filter=fi.fast_shadow_filter,
+                keep_giant_fish=fi.keep_giant_fish,
+                auto_capture_rare=fi.auto_capture_rare,
                 auto_reboot_ram_percent=fi.auto_reboot_ram_percent,
                 auto_reboot_interval_min=fi.auto_reboot_interval_min,
                 auto_recover_disconnect=fi.auto_recover_disconnect,
@@ -1706,7 +1723,7 @@ class ControllerEngine:
                 s.fishing_state = data["last_state"]
                 s.fishing_summary = data
                 s.features["C"].last_run = (
-                    f"{data['model_name']} • Cá:{data['fish_caught']} • Bỏ:{data['shadows_skipped']} • Sửa:{data['repairs_done']}"
+                    f"{'RAM' if data.get('sensor_mode') == 'memory' else 'VIS'} • {data['model_name']} • Cá:{data['fish_caught']} • Thẻ:{data.get('cards_opened', 0)} • Bỏ:{data['shadows_skipped']}"
                 )
 
         try:
@@ -2359,6 +2376,11 @@ class ControllerEngine:
                     "cast_y": fi.cast_y,
                     "reel_x": fi.reel_x,
                     "reel_y": fi.reel_y,
+                    "use_memory_sensor": bool(fi.use_memory_sensor),
+                    "pull_delay_ms": int(fi.pull_delay_ms),
+                    "fast_shadow_filter": bool(fi.fast_shadow_filter),
+                    "keep_giant_fish": bool(fi.keep_giant_fish),
+                    "auto_capture_rare": bool(fi.auto_capture_rare),
                     "auto_reboot_ram_percent": fi.auto_reboot_ram_percent,
                     "auto_reboot_interval_min": fi.auto_reboot_interval_min,
                     "auto_recover_disconnect": fi.auto_recover_disconnect,

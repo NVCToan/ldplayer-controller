@@ -40,6 +40,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from adb_client import ADBClient
+import fishing_memory
 import vision
 from .harvest_flow import (
     _GameCrashed,
@@ -113,6 +114,19 @@ class FishingConfig:
     # Tọa độ nút Kéo cần / Thu cần (lúc đang thả phao, nút hình con cá to góc phải dưới trên 960x540)
     reel_x: int = 845
     reel_y: int = 424
+    # Cảm biến đọc RAM Read-Only (mặc định BẬT -> không cần đọc dấu '!', miễn nhiễm che khuất & kéo Cá khổng lồ/Cá choáng cực chuẩn!)
+    # Tự động fallback về chế độ Vision nếu không gắn/hiệu chuẩn được RAM.
+    use_memory_sensor: bool = True
+    # Độ trễ chủ động trước khi giật cần (ms, 0..1000, mặc định 0 = giật tức thì)
+    pull_delay_ms: int = 0
+    # Lọc bóng nhanh (Early-Exit): nếu bóng bị loại có conf >= 0.72 -> thu cần ngay nhịp đầu tiên (không chờ nhịp 2!)
+    fast_shadow_filter: bool = True
+    # Luôn giữ Cá Siêu to khổng lồ (nhận diện 100% chuẩn từ RAM state 15/16/17/20/24 hoặc thanh máu đỏ)
+    keep_giant_fish: bool = True
+    # Tự động lưu ảnh thẻ kỷ niệm vào data/captures/ khi câu trúng Cá Tím / VVIP / Cá Khổng lồ
+    auto_capture_rare: bool = True
+    # Đường dẫn file cấu hình offset đọc RAM (mặc định data/fishing_offsets.json)
+    offsets_path: str = ""
 
     # Bộ bảo vệ RAM & Watchdog 24/7
     auto_reboot_ram_percent: float = 75.0
@@ -128,6 +142,9 @@ class FishingConfig:
     def resolved_models_dir(self) -> str:
         return self.models_dir or os.path.join(get_app_root(), "models", "fishing")
 
+    def resolved_offsets_path(self) -> str:
+        return self.offsets_path or os.path.join(get_app_root(), "data", "fishing_offsets.json")
+
 
 @dataclass
 class FishingSummary:
@@ -136,6 +153,8 @@ class FishingSummary:
     fish_caught: int = 0
     fish_sold: int = 0
     crown_caught: int = 0
+    giant_caught: int = 0
+    cards_opened: int = 0
     rarity_counts: Dict[str, int] = field(default_factory=lambda: {k: 0 for k in vision.FISH_RARITY_KEYS})
     shadows_skipped: int = 0
     fish_missed: int = 0
@@ -146,6 +165,7 @@ class FishingSummary:
     elapsed_sec: int = 0
     last_shadow: str = ""
     last_state: str = FishingState.IDLE.value
+    sensor_mode: str = "vision"  # "memory" (Đọc RAM) | "vision" (Fallback OpenCV)
     phase: str = ""
     note: str = ""
     updated_at: str = ""
@@ -161,6 +181,8 @@ class FishingSummary:
             "fish_caught": self.fish_caught,
             "fish_sold": self.fish_sold,
             "crown_caught": self.crown_caught,
+            "giant_caught": self.giant_caught,
+            "cards_opened": self.cards_opened,
             "rarity_counts": dict(self.rarity_counts),
             "shadows_skipped": self.shadows_skipped,
             "fish_missed": self.fish_missed,
@@ -171,6 +193,7 @@ class FishingSummary:
             "elapsed_sec": int(elapsed),
             "last_shadow": self.last_shadow,
             "last_state": self.last_state,
+            "sensor_mode": self.sensor_mode,
             "phase": self.phase,
             "note": self.note,
             "updated_at": self.updated_at,
@@ -211,6 +234,9 @@ class FishingWorkflow:
         self._wheel_game_day: str = ""
         self._cast_pos: Tuple[int, int] = (int(config.cast_x or 763), int(config.cast_y or 336))
         self._reel_pos: Tuple[int, int] = (int(config.reel_x or 845), int(config.reel_y or 424))
+        self._mem_sensor: Optional[fishing_memory.FishingMemorySensor] = None
+        self._mem_disabled_until: float = 0.0
+        self._current_catch_is_giant: bool = False
 
     # ------------------------------------------------------------------
     # Tiện ích nền: log, dừng/tạm dừng, chụp ảnh, OpenCV & lá chắn popup 24/7
@@ -433,6 +459,9 @@ class FishingWorkflow:
             vision.find_mining_repair_dialog(frame) is not None
             or vision.find_fishing_confirm_sell_dialog(frame) is not None
             or vision.find_fishing_catch_buttons(frame) is not None
+            or vision.find_fishing_card_pack_open_button(frame) is not None
+            or vision.find_fishing_card_open_all_button(frame) is not None
+            or vision.find_fishing_card_result_ok_button(frame) is not None
         )
 
     def _dismiss_unexpected_popup_if_any(self, frame: np.ndarray) -> bool:
@@ -642,6 +671,7 @@ class FishingWorkflow:
         is_crown: bool,
         is_new: bool,
         is_record: bool,
+        is_giant: bool = False,
     ) -> Tuple[bool, str]:
         """
         Quyết định BÁN NGAY hay GIỮ LẠI (Bảo quản) theo bộ lọc tùy chọn giống app VIP.
@@ -649,6 +679,8 @@ class FishingWorkflow:
         """
         if str(self.config.catch_action or "store") != "sell_now":
             return False, ""
+        if bool(getattr(self.config, "keep_giant_fish", True)) and is_giant:
+            return False, "Giữ Cá khổng lồ"
         if bool(getattr(self.config, "keep_crown", False)) and is_crown:
             return False, "Giữ cá Vương miện"
         if bool(getattr(self.config, "keep_new", False)) and is_new:
@@ -673,6 +705,39 @@ class FishingWorkflow:
             lbl = vision.FISH_RARITY_LABELS.get(rarity, rarity)
             return False, f"Giữ cá {lbl}"
         return True, ""
+
+    def _save_rare_catch_snapshot(
+        self,
+        frame: np.ndarray,
+        rarity: Optional[str],
+        is_crown: bool,
+        is_giant: bool,
+    ) -> Optional[str]:
+        """Tự động lưu ảnh thẻ kỷ niệm Cá Tím / VVIP / Cá Khổng lồ vào `data/captures/` (hỗ trợ Unicode)."""
+        if not bool(getattr(self.config, "auto_capture_rare", True)):
+            return None
+        if not (is_giant or rarity in ("purple", "vvip")):
+            return None
+        try:
+            import cv2
+            cap_dir = os.path.join(get_app_root(), "data", "captures")
+            os.makedirs(cap_dir, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            parts = [ts, str(rarity or "unknown")]
+            if is_giant:
+                parts.append("giant")
+            if is_crown:
+                parts.append("crown")
+            fname = f"fish_{'_'.join(parts)}.png"
+            out_path = os.path.join(cap_dir, fname)
+            ok, buf = cv2.imencode(".png", frame)
+            if ok:
+                with open(out_path, "wb") as f:
+                    f.write(buf.tobytes())
+                return fname
+        except Exception:
+            pass
+        return None
 
     def _handle_fishing_popups(self, frame: np.ndarray) -> str:
         """
@@ -743,24 +808,36 @@ class FishingWorkflow:
             self._wait(0.55)
             return "confirm_sell"
 
+        # Ưu tiên kiểm tra Thẻ cá TRƯỚC Gói thẻ để không bao giờ nhận nhầm nút Bảo quản xanh dương!
         btns = vision.find_fishing_catch_buttons(frame)
         if btns is not None:
             rarity = vision.classify_fish_rarity(frame)
             is_crown = vision.has_fish_crown(frame)
             is_new = vision.has_fish_new_badge(frame)
             is_record = vision.has_fish_new_record(frame)
+            is_giant = bool(self._current_catch_is_giant)
+            self._current_catch_is_giant = False
             rarity_txt = vision.FISH_RARITY_LABELS.get(rarity, "Không rõ") if rarity else "Không rõ"
             if rarity:
                 self.summary.rarity_counts[rarity] = self.summary.rarity_counts.get(rarity, 0) + 1
-            should_sell, keep_reason = self._should_sell_caught_fish(rarity, is_crown, is_new, is_record)
+            if is_giant:
+                self.summary.giant_caught += 1
+            saved_img = self._save_rare_catch_snapshot(frame, rarity, is_crown, is_giant)
+            should_sell, keep_reason = self._should_sell_caught_fish(
+                rarity, is_crown, is_new, is_record, is_giant=is_giant
+            )
             use_sell = should_sell and btns.get("sell_now") is not None
             tags = [rarity_txt]
+            if is_giant:
+                tags.append("Khổng lồ")
             if is_crown:
                 tags.append("Vương miện")
             if is_new:
                 tags.append("NEW")
             if is_record:
                 tags.append("Kỷ lục mới")
+            if saved_img:
+                tags.append(f"Lưu:{saved_img}")
             tag_str = " • ".join(tags)
             if use_sell:
                 target = btns["sell_now"]
@@ -791,10 +868,123 @@ class FishingWorkflow:
                     f"-> Tổng: {self.summary.fish_caught} ({self._format_rarity_summary()})",
                     level="ok",
                 )
-            self._wait(0.12)
+            # Đợi animation đóng thẻ cá hoàn tất để tuyệt đối không nhận đúp/đếm đúp 1 con cá 2 lần!
+            self._wait(0.35)
+            close_deadline = time.monotonic() + 0.85
+            while time.monotonic() < close_deadline:
+                self._check_stop()
+                fr_after = self._capture_bgr_fast()
+                if vision.find_fishing_catch_buttons(fr_after) is None:
+                    break
+                self._wait(0.12)
             return "catch"
 
+        # Gói thẻ câu được (3 bước tự động: MỞ -> Mở tất cả -> KẾT QUẢ / OK) hoặc thẻ 1 nút (Rác/Vật phẩm)
+        m_card_open = vision.find_fishing_card_pack_open_button(frame)
+        if m_card_open is not None:
+            self._handle_card_pack_flow(open_btn=m_card_open)
+            return "card_pack"
+
+        m_card_all = vision.find_fishing_card_open_all_button(frame)
+        if m_card_all is not None:
+            self._handle_card_pack_flow(open_all_btn=m_card_all)
+            return "card_pack"
+
+        m_card_ok = vision.find_fishing_card_result_ok_button(frame)
+        if m_card_ok is not None:
+            self._tap(m_card_ok.x, m_card_ok.y)
+            self._log(f"Gói thẻ: bấm 'OK' đóng màn hình KẾT QUẢ ({m_card_ok.x}, {m_card_ok.y})", level="ok")
+            self._wait(0.55)
+            return "card_pack"
+
         return ""
+
+    def _handle_card_pack_flow(
+        self,
+        *,
+        open_btn: Optional[vision.MatchResult] = None,
+        open_all_btn: Optional[vision.MatchResult] = None,
+    ) -> None:
+        """
+        Tự động mở trọn gói thẻ câu được trong 3 bước (kế thừa LTFishingVIP + xác thực Vision):
+          1. Thẻ trắng 'Gói thẻ cao cấp' -> bấm nút xanh dương 'MỞ'.
+          2. Màn hình bóc thẻ -> bấm 'Mở tất cả' góc dưới-trái (hoặc chạm màn hình nếu chỉ 1 thẻ).
+          3. Màn hình 'KẾT QUẢ' -> bấm 'OK' giữa dưới để quay lại câu tiếp ngay!
+        """
+        self._set_phase("Đang mở gói thẻ")
+        counted = False
+        if open_btn is not None:
+            self._tap(open_btn.x, open_btn.y)
+            self._log(
+                f"Thẻ 1 nút (Gói thẻ / Vật phẩm): bấm nút xanh dương ({open_btn.x}, {open_btn.y})...",
+                level="ok",
+            )
+            self._wait(0.55)
+        elif open_all_btn is not None:
+            self._tap(open_all_btn.x, open_all_btn.y)
+            self.summary.cards_opened += 1
+            counted = True
+            self._emit_progress()
+            self._log(f"Gói thẻ: bấm 'Mở tất cả' ({open_all_btn.x}, {open_all_btn.y})", level="ok")
+            self._wait(0.55)
+
+        deadline = time.monotonic() + 12.0
+        last_tap_ts = time.monotonic()
+        clicked_ok = False
+        while time.monotonic() < deadline:
+            self._check_stop()
+            fr = self._capture_bgr_fast()
+
+            m_ok = vision.find_fishing_card_result_ok_button(fr)
+            if m_ok is not None:
+                if not counted:
+                    self.summary.cards_opened += 1
+                    counted = True
+                    self._emit_progress()
+                self._tap(m_ok.x, m_ok.y)
+                clicked_ok = True
+                self._log(
+                    f"Gói thẻ: bấm 'OK' hoàn tất KẾT QUẢ ({m_ok.x}, {m_ok.y}) [Tổng gói thẻ: {self.summary.cards_opened}]",
+                    level="ok",
+                )
+                self._wait(0.50)
+                continue
+
+            m_all = vision.find_fishing_card_open_all_button(fr)
+            if m_all is not None:
+                if not counted:
+                    self.summary.cards_opened += 1
+                    counted = True
+                    self._emit_progress()
+                self._tap(m_all.x, m_all.y)
+                last_tap_ts = time.monotonic()
+                self._log(
+                    f"Gói thẻ: bấm 'Mở tất cả' ({m_all.x}, {m_all.y}) [Tổng gói thẻ: {self.summary.cards_opened}]",
+                    level="ok",
+                )
+                self._wait(0.55)
+                continue
+
+            m_open = vision.find_fishing_card_pack_open_button(fr)
+            if m_open is not None:
+                self._tap(m_open.x, m_open.y)
+                last_tap_ts = time.monotonic()
+                self._log(f"Gói thẻ: bấm lại 'MỞ' ({m_open.x}, {m_open.y})", level="warn")
+                self._wait(0.55)
+                continue
+
+            if self._is_idle_screen(fr):
+                if not counted:
+                    self._log("Đã cất vật phẩm/rác (1 nút) -> quay lại câu tiếp!", level="info")
+                return
+            if clicked_ok:
+                self._wait(0.20)
+                return
+            if (time.monotonic() - last_tap_ts) >= 2.0:
+                h, w = fr.shape[:2]
+                self._tap(int(w * 0.50), int(h * 0.55))
+                last_tap_ts = time.monotonic()
+            self._wait(0.22)
 
     # ------------------------------------------------------------------
     # Rút cần câu & Chờ vào lại Sảnh sau khi văng / mất mạng / reboot
@@ -1148,7 +1338,7 @@ class FishingWorkflow:
                 pop = self._handle_fishing_popups(fr_chk)
                 if pop == "repair":
                     return "repaired"
-                if pop == "catch":
+                if pop in ("catch", "card_pack"):
                     return "caught"
                 if not self._is_idle_screen(fr_chk):
                     entered_fishing = True
@@ -1256,7 +1446,7 @@ class FishingWorkflow:
                 pop = self._handle_fishing_popups(frame)
                 if pop == "repair":
                     return "repaired"
-                if pop == "catch":
+                if pop in ("catch", "card_pack"):
                     return "caught"
                 if pop in ("wheel", "exit_dismissed", "confirm_sell"):
                     idle_streak = 0
@@ -1385,9 +1575,9 @@ class FishingWorkflow:
             frame = self._capture_bgr_fast()
             rx, ry = self._get_reel_pos()
 
-            # 1. Ưu tiên kiểm tra thẻ bắt cá & sửa cần
+            # 1. Ưu tiên kiểm tra thẻ bắt cá, gói thẻ & sửa cần
             pop = self._handle_fishing_popups(frame)
-            if pop == "catch":
+            if pop in ("catch", "card_pack"):
                 self._set_phase("Câu thành công")
                 if pull_count > 1:
                     kind = "Cá khổng lồ" if giant_logged else "cá dằn co"
@@ -1404,6 +1594,7 @@ class FishingWorkflow:
             is_giant_now = vision.has_giant_fish_hp_bar(frame)
             if is_giant_now:
                 giant_mode = True
+                self._current_catch_is_giant = True
                 idle_streak = 0
                 if not giant_logged:
                     giant_logged = True
@@ -1417,8 +1608,8 @@ class FishingWorkflow:
                 giant_mode = False
 
             # 2. Kéo dằn co nhiều đợt (cá khổng lồ & cá thường):
-            #    Dùng Edge-Trigger chống bấm đúp khi dấu '!' đợt cũ còn lưu lại ~0.7s trong animation!
-            pull_cooldown_sec = 0.85 if giant_mode else 0.55
+            #    Hạ cooldown xuống 0.25s cho Cá khổng lồ (vì nhịp kéo tiếp theo có thể bật sau chỉ ~0.15s!)
+            pull_cooldown_sec = 0.25 if giant_mode else 0.50
             cls_res = vision.classify_fishing_exclamations(
                 frame,
                 template_path=bite_tpl,
@@ -1486,12 +1677,482 @@ class FishingWorkflow:
         self._log(f"Kéo cá quá {int(45 if giant_logged else max_silent_sec)}s không thấy kết quả -> chuẩn bị quăng lại!", level="warn")
 
     # ------------------------------------------------------------------
+    # Chế độ Siêu chính xác: Đọc RAM Read-Only (KHÔNG CẦN ĐỌC DẤU '!')
+    # ------------------------------------------------------------------
+    def _close_memory_sensor(self) -> None:
+        if self._mem_sensor is not None:
+            try:
+                self._mem_sensor.close()
+            except Exception:
+                pass
+            self._mem_sensor = None
+
+    def _invalidate_memory_address(self) -> None:
+        if self._mem_sensor is not None:
+            self._mem_sensor.invalidate_address()
+
+    def _tap_open_balo(self) -> None:
+        bx, by = self._scaled_pos(917, 303)  # Tương ứng (1223, 404) trên 1280x720
+        self._tap(bx, by)
+
+    def _tap_close_balo(self) -> None:
+        bx, by = self._scaled_pos(922, 45)   # Tương ứng (1230, 60) trên 1280x720
+        self._tap(bx, by)
+
+    def _ensure_memory_sensor_ready(self) -> bool:
+        """
+        Gắn & hiệu chuẩn cảm biến đọc RAM Read-Only cho tab hiện tại.
+        Trả về True nếu đã khóa xong `baloAddress` và sẵn sàng đọc trạng thái câu `<0.05ms`;
+        trả về False nếu người dùng tắt chế độ RAM hoặc không gắn/hiệu chuẩn được (tự fallback về Vision).
+        """
+        if not bool(getattr(self.config, "use_memory_sensor", True)):
+            self.summary.sensor_mode = "vision"
+            return False
+
+        now = time.monotonic()
+        if now < self._mem_disabled_until:
+            self.summary.sensor_mode = "vision"
+            return False
+
+        if self._mem_sensor is not None and self._mem_sensor.is_ready and not self._mem_sensor.is_stale:
+            self.summary.sensor_mode = "memory"
+            return True
+
+        # Dọn popup / đảm bảo đang ở Sảnh trước khi mở Balo hiệu chuẩn
+        fr = self._capture_bgr()
+        self._handle_fishing_popups(fr)
+
+        if self._mem_sensor is None:
+            offsets = fishing_memory.load_fishing_offsets(self.config.resolved_offsets_path())
+            self._mem_sensor = fishing_memory.FishingMemorySensor(
+                serial=self.serial,
+                offsets=offsets,
+            )
+
+        if self._mem_sensor.reader is None:
+            if not self._mem_sensor.attach():
+                self._log(
+                    f"Cảm biến RAM không khả dụng ({self._mem_sensor.last_error}) -> tự động fallback sang chế độ Vision!",
+                    level="warn",
+                )
+                self._mem_disabled_until = time.monotonic() + 90.0
+                self.summary.sensor_mode = "vision"
+                self._emit_progress()
+                return False
+
+        # Nếu đang thả phao -> thu cần về RẢNH trước rồi mới mở Balo hiệu chuẩn
+        if not self._is_idle_screen(self._capture_bgr_fast()):
+            rx, ry = self._get_reel_pos()
+            self._tap(rx, ry)
+            self._wait_until_idle(max_wait_sec=2.0)
+
+        ok, msg = self._mem_sensor.calibrate(
+            open_balo_fn=self._tap_open_balo,
+            close_balo_fn=self._tap_close_balo,
+            wait_fn=self._wait,
+            stop_check=self._check_stop,
+            log_fn=self._log,
+        )
+        # Xác thực Balo đã đóng sạch (nếu vẫn == 300 thì nhấn Back)
+        if ok and self._mem_sensor is not None:
+            snap_chk = self._mem_sensor.read_snapshot()
+            if snap_chk.ok and snap_chk.balo_state == int(self._mem_sensor.offsets.balo_open_value):
+                self._back()
+                self._wait(0.45)
+
+        if ok:
+            self.summary.sensor_mode = "memory"
+            self._emit_progress()
+            self._log(f"Câu cá RAM (không cần dấu '!'): {msg}", level="ok")
+            return True
+
+        self._log(
+            f"Hiệu chuẩn RAM chưa thành công ({msg}) -> tự động fallback sang chế độ Vision (thử lại sau 60s)!",
+            level="warn",
+        )
+        self._mem_disabled_until = time.monotonic() + 60.0
+        self.summary.sensor_mode = "vision"
+        self._emit_progress()
+        return False
+
+    def _run_memory_fishing_cycle(self) -> None:
+        """
+        Vòng câu cá thuần cảm biến RAM Read-Only (KHÔNG CẦN ĐỌC DẤU '!' — 0% bị che khuất!):
+          - Chạy 1 chu kỳ hoàn chỉnh từ Rảnh (0) -> Quăng cần -> Lọc bóng ở (4) -> Kéo ngay ở (5) /
+            Cá khổng lồ (15 / 17) / Cá choáng spam 50ms ở (24) -> Xử lý kết quả ở (9) (Cá / Gói thẻ / Rác)
+            hoặc Sửa cần ở (11) hoặc Thất bại/Đứt dây ở (8 / 12).
+          - Giữ trọn lá chắn 24/7: mất mạng, vòng quay 7h, popup, văng game, OOM reboot.
+        """
+        assert self._mem_sensor is not None
+        sensor = self._mem_sensor
+        GS = fishing_memory.GameFishState
+
+        pull_delay_sec = max(0.0, min(1.5, float(getattr(self.config, "pull_delay_ms", 0) or 0) / 1000.0))
+        filter_enabled = bool(self.config.enable_shadow_filter)
+        fast_filter = bool(getattr(self.config, "fast_shadow_filter", True))
+        shadow_conf = max(0.15, min(0.95, float(self.config.shadow_conf or 0.45)))
+        skip_confirm_needed = max(1, int(self.config.skip_confirm_hits or 2))
+        shadow_interval = max(0.18, float(self.config.shadow_scan_interval_sec or 0.45))
+
+        prev_state: int = -1
+        state_entered_ts: float = time.monotonic()
+        is_giant = False
+        skipped_this_cast = False
+        shadow_locked_allowed = False
+        allowed_shadow_hits = 0
+        skip_streak = 0
+        last_shadow_scan = 0.0
+        last_pull_ts = 0.0
+        last_cast_ts = 0.0
+        last_popup_check = 0.0
+        last_fg_check = time.monotonic()
+        cast_fail_streak = 0
+        warned_missing_shadow_model = False
+        seen_active_fishing = False
+        cycle_start_ts = time.monotonic()
+
+        self._set_state(FishingState.CAST_AND_WATCH)
+
+        while True:
+            self._check_stop()
+            paused_extra = self._consume_paused_sec()
+            if paused_extra > 0:
+                last_cast_ts += paused_extra
+                last_pull_ts += paused_extra
+                cycle_start_ts += paused_extra
+                state_entered_ts += paused_extra
+
+            snap = sensor.read_snapshot()
+            if not snap.ok or not snap.is_valid:
+                if sensor.is_stale:
+                    self._log(
+                        f"Cảm biến RAM báo mất đồng bộ ({snap.error}) -> kiểm tra Sảnh & hiệu chuẩn lại địa chỉ!",
+                        level="warn",
+                    )
+                    self._capture_bgr(check_crash=True)
+                    sensor.invalidate_address()
+                    return
+                self._wait(0.04)
+                continue
+
+            st = int(snap.fish_state)
+            now = time.monotonic()
+            if st != prev_state:
+                state_entered_ts = now
+            cx, cy = self._get_cast_pos()
+            rx, ry = self._get_reel_pos()
+
+            # Watchdog chống kẹt 1 fishState quá lâu (tương đương luồng MONITOR của LTFishingVIP!)
+            stuck_sec = now - state_entered_ts
+            stuck_limit = 95.0 if st == int(GS.WAITING) else (40.0 if st != int(GS.IDLE) else 0.0)
+            if stuck_limit > 0.0 and stuck_sec >= stuck_limit:
+                self._log(
+                    f"[RAM Watchdog] Kẹt quá {int(stuck_sec)}s ở state={st} ({snap.label}) -> kiểm tra popup & hiệu chuẩn lại RAM!",
+                    level="warn",
+                )
+                fr_chk = self._capture_bgr(check_crash=True)
+                self._handle_fishing_popups(fr_chk)
+                self._dismiss_unexpected_popup_if_any(fr_chk)
+                sensor.invalidate_address()
+                return
+
+            # Đóng Balo ngay nếu vô tình đang mở (balo_state == 300)
+            if snap.balo_state == int(sensor.offsets.balo_open_value) and st == int(GS.IDLE):
+                self._tap_close_balo()
+                self._wait(0.45)
+                continue
+
+            # 1. RẢNH (state == 0): Dọn popup, kiểm tra cầm cần qua RAM, rồi quăng cần!
+            if st == int(GS.IDLE):
+                if seen_active_fishing:
+                    return
+                self._set_state(FishingState.PREPARE_ROD)
+                self._set_phase("Đang rảnh (RAM)")
+
+                if (now - last_popup_check) >= 0.45:
+                    last_popup_check = now
+                    fr = self._capture_bgr(check_crash=True)
+                    pop = self._handle_fishing_popups(fr)
+                    if pop:
+                        if self._reached_max_fish():
+                            return
+                        continue
+
+                if not snap.holding_rod:
+                    self._log("RAM báo chưa cầm cần câu -> tự động rút cần!", level="warn")
+                    self._ensure_rod_equipped(force_slot_fallback=True)
+                    self._wait(0.35)
+                    continue
+
+                if (now - last_cast_ts) >= 1.15:
+                    cast_fail_streak += 1
+                    if cast_fail_streak >= 6:
+                        self._log("Kẹt trạng thái Rảnh (0) sau 6 lần quăng -> kiểm tra lại cần & hiệu chuẩn RAM!", level="warn")
+                        self._ensure_rod_equipped(force_slot_fallback=True)
+                        sensor.invalidate_address()
+                        return
+                    self._set_state(FishingState.CAST_AND_WATCH)
+                    self._set_phase("Đang quăng cần (RAM)")
+                    self._tap(cx, cy)
+                    last_cast_ts = time.monotonic()
+                    self.summary.casts_done += 1
+                    self._emit_progress()
+                    self._log(
+                        f"[RAM] Quăng cần ({cx}, {cy}) [Lượt #{self.summary.casts_done} • Map AI: {self.config.model_name}]",
+                        level="info",
+                    )
+                    self._wait(0.20)
+                    prev_state = st
+                    continue
+
+            # 2. ĐANG THẢ CẦN (1) & ĐÃ THẢ CẦN CHỜ CÁ (3)
+            elif st in (int(GS.CASTING), int(GS.WAITING)):
+                seen_active_fishing = True
+                cast_fail_streak = 0
+                if st == int(GS.CASTING) and prev_state != st:
+                    is_giant = False
+                    self._current_catch_is_giant = False
+                    skipped_this_cast = False
+                    shadow_locked_allowed = False
+                    allowed_shadow_hits = 0
+                    skip_streak = 0
+                    self._set_phase("Đang thả cần (RAM)")
+                elif st == int(GS.WAITING) and prev_state != st:
+                    self._set_phase("Đang chờ cá (RAM)")
+
+                if (now - last_popup_check) >= 3.0:
+                    last_popup_check = now
+                    fr = self._capture_bgr_fast()
+                    pop = self._handle_fishing_popups(fr)
+                    if pop in ("repair", "catch", "card_pack"):
+                        return
+                    self._dismiss_unexpected_popup_if_any(fr)
+                if (now - last_fg_check) >= 25.0:
+                    last_fg_check = now
+                    if self._is_on_launcher():
+                        raise _GameCrashed("Game bị văng ra màn hình chính LDPlayer")
+
+            # 3. CÁ XUẤT HIỆN (4): Chạy AI lọc bóng (nếu bật)
+            elif st == int(GS.FISH_APPEARED):
+                seen_active_fishing = True
+                cast_fail_streak = 0
+                if prev_state != st:
+                    self.summary.fish_appeared += 1
+                    self._set_phase("Cá xuất hiện (RAM)")
+                    self._log("[RAM] Cá xuất hiện quanh phao!", level="info")
+                    last_shadow_scan = 0.0
+
+                if filter_enabled and (not shadow_locked_allowed) and (not skipped_this_cast) and (now - last_shadow_scan) >= shadow_interval:
+                    last_shadow_scan = now
+                    fr = self._capture_bgr_fast()
+                    shadows = vision.find_fishing_shadows_onnx(
+                        fr,
+                        model_name=self.config.model_name,
+                        models_dir=self.models_dir,
+                        conf_threshold=shadow_conf,
+                    )
+                    if shadows is None:
+                        if not warned_missing_shadow_model:
+                            warned_missing_shadow_model = True
+                            self._log(
+                                f"AI Lọc bóng: không nạp được model '{self.config.model_name}.onnx' trong {self.models_dir}!",
+                                level="warn",
+                            )
+                        skip_streak = 0
+                    elif shadows:
+                        allowed_hits = [s for s in shadows if self._is_shadow_allowed(s.label)]
+                        top = allowed_hits[0] if allowed_hits else shadows[0]
+                        if self.summary.last_shadow != top.label:
+                            self.summary.last_shadow = top.label
+                            self._emit_progress()
+                            if allowed_hits:
+                                self._log(
+                                    f"[RAM] AI Lọc bóng [{self.config.model_name}]: '{top.label}' ({top.score:.2f}) -> GIỮ CÂU!",
+                                    level="info",
+                                )
+                        if allowed_hits:
+                            skip_streak = 0
+                            allowed_shadow_hits += 1
+                            if allowed_shadow_hits >= 2:
+                                shadow_locked_allowed = True
+                        else:
+                            allowed_shadow_hits = 0
+                            skip_streak += 1
+                            early_skip = fast_filter and (float(top.score) >= 0.72)
+                            if early_skip or skip_streak >= skip_confirm_needed:
+                                skipped_this_cast = True
+                                self.summary.shadows_skipped += 1
+                                self._set_phase(f"Bỏ bóng {top.label}")
+                                mode_tag = " [Lọc nhanh]" if early_skip and skip_streak < skip_confirm_needed else ""
+                                self._log(
+                                    f"[RAM] AI Lọc bóng{mode_tag}: '{top.label}' ({top.score:.2f}) không chọn câu -> thu cần ({rx}, {ry})! (Đã bỏ: {self.summary.shadows_skipped})",
+                                    level="warn",
+                                )
+                                self._tap(rx, ry)
+                                self._wait(0.25)
+
+            # 4. CÁ THƯỜNG CẮN (5): Giật cần NGAY LẬP TỨC!
+            elif st == int(GS.FISH_BITE):
+                seen_active_fishing = True
+                if prev_state != st or (now - last_pull_ts) >= 0.45:
+                    if pull_delay_sec > 0:
+                        self._wait(pull_delay_sec)
+                    self._tap(rx, ry)
+                    last_pull_ts = time.monotonic()
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Cá cắn — Kéo ngay! (RAM)")
+                    self._log(f"[RAM] Cá cắn (state=5) -> KÉO CẦN ({rx}, {ry}) NGAY!", level="ok")
+
+            # 5. ĐANG KÉO CÁ (6) / CÁ BAY LÊN (7)
+            elif st in (int(GS.REELING), int(GS.FISH_FLYING)):
+                seen_active_fishing = True
+                if prev_state != st:
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Đang kéo cá (RAM)" if st == int(GS.REELING) else "Cá bay lên (RAM)")
+
+            # 6. CÁ KHỔNG LỒ (VIP): CẮN (15) / LƯỚT KÉO (17) / CHOÁNG SPAM 50ms (24)!
+            elif st == int(GS.GIANT_BITE):
+                seen_active_fishing = True
+                is_giant = True
+                self._current_catch_is_giant = True
+                if prev_state != st:
+                    if pull_delay_sec > 0:
+                        self._wait(pull_delay_sec)
+                    self._tap(rx, ry)
+                    last_pull_ts = time.monotonic()
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Cá khổng lồ cắn! (RAM)")
+                    self._log(f"[RAM] Cá khổng lồ cắn (state=15) -> KÉO NGAY ({rx}, {ry})!", level="ok")
+
+            elif st == int(GS.GIANT_FISHING):
+                seen_active_fishing = True
+                is_giant = True
+                self._current_catch_is_giant = True
+                if prev_state != st:
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Đang câu Cá khổng lồ (RAM)")
+
+            elif st == int(GS.GIANT_GLIDING):
+                seen_active_fishing = True
+                is_giant = True
+                self._current_catch_is_giant = True
+                if prev_state != st or (now - last_pull_ts) >= 0.28:
+                    if pull_delay_sec > 0:
+                        self._wait(pull_delay_sec)
+                    self._tap(rx, ry)
+                    last_pull_ts = time.monotonic()
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Cá khổng lồ đang lướt — kéo! (RAM)")
+                    if prev_state != st:
+                        self._log(f"[RAM] Cá khổng lồ (state=17) -> KÉO TIẾP ({rx}, {ry})!", level="ok")
+
+            elif st == int(GS.GIANT_REELING):
+                seen_active_fishing = True
+                is_giant = True
+                if prev_state != st:
+                    self._set_phase("Đang kéo Cá khổng lồ (RAM)")
+
+            elif st == int(GS.GIANT_STUNNED):
+                seen_active_fishing = True
+                is_giant = True
+                self._current_catch_is_giant = True
+                if prev_state != st:
+                    self._set_state(FishingState.REEL_AND_COLLECT)
+                    self._set_phase("Cá khổng lồ CHOÁNG — spam kéo! (RAM)")
+                    self._log("[RAM] Cá khổng lồ CHOÁNG (state=24) -> SPAM KÉO 50ms!", level="ok")
+                    if pull_delay_sec > 0:
+                        self._wait(pull_delay_sec)
+                self._tap(rx, ry)
+                last_pull_ts = time.monotonic()
+                prev_state = st
+                self._wait(0.05)
+                continue
+
+            elif st == int(GS.GIANT_UNSTUNNED):
+                seen_active_fishing = True
+                is_giant = True
+                if prev_state != st:
+                    self._set_phase("Cá hết choáng (RAM)")
+
+            elif st == int(GS.GIANT_TO_BAG):
+                seen_active_fishing = True
+                is_giant = True
+                self._current_catch_is_giant = True
+                if prev_state != st:
+                    self._set_phase("Cá khổng lồ vào balo! (RAM)")
+                    self._log("[RAM] Hạ gục Cá khổng lồ (state=20) -> chờ lên thẻ kết quả!", level="ok")
+
+            # 7. CÂU THÀNH CÔNG (9): Xử lý Thẻ cá / Gói thẻ (3 bước) / Rác!
+            elif st == int(GS.SUCCESS):
+                seen_active_fishing = True
+                self._set_state(FishingState.REEL_AND_COLLECT)
+                self._set_phase("Câu thành công (RAM)")
+                if is_giant and prev_state != st:
+                    self._log("[RAM] Hoàn tất kéo Cá khổng lồ -> xử lý thẻ kết quả!", level="ok")
+                # Đợi ngắn 0.35s để animation thẻ kết quả (nút Bán ngay / Bảo quản / Khoe) bung đầy đủ!
+                self._wait(0.35)
+                handled_result = False
+                res_deadline = time.monotonic() + 5.0
+                while time.monotonic() < res_deadline:
+                    self._check_stop()
+                    fr = self._capture_bgr_fast()
+                    pop = self._handle_fishing_popups(fr)
+                    if pop in ("catch", "card_pack", "confirm_sell"):
+                        handled_result = True
+                        break
+                    snap_now = sensor.read_snapshot()
+                    if snap_now.ok and snap_now.fish_state != int(GS.SUCCESS):
+                        handled_result = True
+                        break
+                    self._wait(0.12)
+                if not handled_result:
+                    self._log("[RAM] State=9 quá 5s chưa thấy nút thẻ cá/gói thẻ -> kiểm tra popup phụ!", level="warn")
+                    self._dismiss_unexpected_popup_if_any(self._capture_bgr_fast())
+                wait_leave = time.monotonic() + 2.5
+                while time.monotonic() < wait_leave:
+                    sn = sensor.read_snapshot()
+                    if sn.ok and sn.fish_state != int(GS.SUCCESS):
+                        break
+                    self._wait(0.10)
+                return
+
+            # 8. CẦN HỎNG (11): Chờ hộp thoại sửa cần & tự sửa!
+            elif st == int(GS.ROD_BROKEN):
+                seen_active_fishing = True
+                self._set_phase("Cần hỏng — tự sửa (RAM)")
+                self._log("[RAM] Phát hiện cần câu hỏng (state=11) -> chờ hộp thoại sửa cần!", level="warn")
+                rep_deadline = time.monotonic() + 4.5
+                while time.monotonic() < rep_deadline:
+                    self._check_stop()
+                    fr = self._capture_bgr_fast()
+                    if self._handle_fishing_popups(fr) == "repair":
+                        return
+                    self._wait(0.18)
+                return
+
+            # 9. THẤT BẠI (8) / ĐỨT DÂY (12)
+            elif st in (int(GS.FAILED), int(GS.LINE_BROKEN)):
+                seen_active_fishing = True
+                if prev_state not in (int(GS.FAILED), int(GS.LINE_BROKEN)):
+                    if not skipped_this_cast:
+                        self.summary.fish_missed += 1
+                        self._emit_progress()
+                        reason = "Đứt dây" if st == int(GS.LINE_BROKEN) else "Câu thất bại"
+                        self._set_phase(f"{reason} (RAM)")
+                        self._log(f"[RAM] {reason} (state={st}) -> chuẩn bị quăng lại!", level="warn")
+                self._wait(0.12)
+
+            prev_state = st
+            self._wait(0.025)
+
+    # ------------------------------------------------------------------
     # Điểm chạy chính của Chức năng C — Tự động Câu cá
     # ------------------------------------------------------------------
     def run(self) -> FishingSummary:
         self.summary = FishingSummary(
             status="Đang chạy",
             model_name=str(self.config.model_name or "all"),
+            sensor_mode="memory" if bool(getattr(self.config, "use_memory_sensor", True)) else "vision",
             started_at=time.time(),
             updated_at=datetime.now().strftime("%H:%M:%S"),
         )
@@ -1503,14 +2164,19 @@ class FishingWorkflow:
             if self.config.enable_shadow_filter
             else "TẮT (câu mọi bóng)"
         )
-        bite_model_loaded = vision.preload_fishing_bite_model()
-        bite_ai_txt = (
-            f"AI ONNX ({os.path.basename(bite_model_loaded)} • {vision.get_onnx_runtime_info()})"
-            if bite_model_loaded
-            else "Fallback HSV/Template (chưa thấy models/fishing_bite.onnx)"
-        )
+        use_mem = bool(getattr(self.config, "use_memory_sensor", True))
+        if use_mem:
+            sensor_txt = f"Đọc RAM Read-Only (không cần dấu '!' • delay {int(getattr(self.config, 'pull_delay_ms', 0) or 0)}ms • Fallback Vision)"
+            bite_model_loaded = True
+        else:
+            bite_model_loaded = vision.preload_fishing_bite_model()
+            sensor_txt = (
+                f"Vision AI ONNX ({os.path.basename(bite_model_loaded)} • {vision.get_onnx_runtime_info()})"
+                if bite_model_loaded
+                else "Fallback HSV/Template (chưa thấy models/fishing_bite.onnx)"
+            )
         self._log(
-            f"Chức năng C (Câu cá) bắt đầu • Cần ô #{self.config.rod_slot} • Bắt '!': {bite_ai_txt} • AI Lọc bóng: {filter_txt} • Mục tiêu: {goal_txt}.",
+            f"Chức năng C (Câu cá) bắt đầu • Cần ô #{self.config.rod_slot} • Cảm biến: {sensor_txt} • AI Lọc bóng: {filter_txt} • Mục tiêu: {goal_txt}.",
             level="ok" if bite_model_loaded else "warn",
         )
 
@@ -1562,26 +2228,32 @@ class FishingWorkflow:
                 lobby_wait_sec = max(120.0, float(getattr(self.config, "lobby_timeout_sec", 180.0) or 180.0))
 
                 if health_guard.check_and_prevent_oom():
+                    self._close_memory_sensor()
                     need_lobby_wait = True
                     crash_count = 0
                     continue
 
                 try:
                     if need_lobby_wait:
+                        self._invalidate_memory_address()
                         self._wait_lobby_ready_after_relaunch(timeout_sec=lobby_wait_sec)
                         self._last_fg_check_ts = time.monotonic() + 8.0
                         need_lobby_wait = False
                         crash_count = 0
 
                     if self._ensure_game_foreground(force_check=(crash_count > 0)):
+                        self._invalidate_memory_address()
                         self._wait_lobby_ready_after_relaunch(timeout_sec=lobby_wait_sec)
                         self._last_fg_check_ts = time.monotonic() + 8.0
                         crash_count = 0
 
-                    already_casting = self._state_prepare_rod()
-                    outcome = self._state_cast_and_watch(already_casting=already_casting)
-                    if outcome == "bite":
-                        self._state_reel_and_collect()
+                    if self._ensure_memory_sensor_ready():
+                        self._run_memory_fishing_cycle()
+                    else:
+                        already_casting = self._state_prepare_rod()
+                        outcome = self._state_cast_and_watch(already_casting=already_casting)
+                        if outcome == "bite":
+                            self._state_reel_and_collect()
                     crash_count = 0
                 except _StoppedByUser:
                     raise
@@ -1632,5 +2304,7 @@ class FishingWorkflow:
             self.summary.note = safe_err
             self._set_state(FishingState.COMPLETED)
             self._log(f"Chức năng C lỗi tại {failed_state}: {safe_err}", level="error")
+        finally:
+            self._close_memory_sensor()
 
         return self.summary

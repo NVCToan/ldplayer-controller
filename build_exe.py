@@ -40,10 +40,11 @@ PORTABLE_README = """LDController Portable — Hướng dẫn chạy trên máy 
    - Nếu cần chỉ định thủ công, dán đường dẫn thư mục cài LDPlayer hoặc file adb.exe vào ô ADB Path trên giao diện.
 
 3. Cấu trúc thư mục:
-   - LDController.exe   : Ứng dụng chính (đã nhúng sẵn UI, DirectML GPU, WGC, model Đập đá & Bắt dấu ! câu cá).
-   - templates/         : Bộ ảnh mẫu OpenCV bắt buộc đi kèm cạnh file .exe.
-   - models/fishing/    : (Tùy chọn) Các model ONNX lọc bóng cá theo bản đồ.
-   - data/              : Tự động được tạo khi chạy để lưu config, CSV tài khoản và nhật ký trên máy này.
+   - LDController.exe          : Ứng dụng chính (đã nhúng sẵn UI, DirectML GPU, WGC, Đọc RAM Read-Only, model Đập đá & Fallback).
+   - templates/                : Bộ ảnh mẫu OpenCV bắt buộc đi kèm cạnh file .exe.
+   - data/fishing_offsets.json : Cấu hình pattern & offset RAM cho Chức năng C (Câu cá không cần dấu '!').
+   - models/fishing/           : (Tùy chọn) Các model ONNX lọc bóng cá theo bản đồ.
+   - data/                     : Tự động lưu config, CSV tài khoản, ảnh cá hiếm (`data/captures/`) và nhật ký trên máy này.
 """
 
 
@@ -69,6 +70,12 @@ def package_portable_release(exe_path: str, include_fishing_models: bool = False
     tpl_src = os.path.join(ROOT, "templates")
     if os.path.isdir(tpl_src):
         shutil.copytree(tpl_src, os.path.join(stage_dir, "templates"))
+
+    # 2.5. File cấu hình offset RAM cho Câu cá (data/fishing_offsets.json)
+    offsets_src = os.path.join(ROOT, "data", "fishing_offsets.json")
+    if os.path.isfile(offsets_src):
+        os.makedirs(os.path.join(stage_dir, "data"), exist_ok=True)
+        shutil.copy2(offsets_src, os.path.join(stage_dir, "data", "fishing_offsets.json"))
 
     # 3. Model lọc bóng cá (tùy chọn — khá nặng ~368 MB)
     if include_fishing_models:
@@ -177,6 +184,8 @@ def main() -> None:
             "workflows.runtime_guard",
             "--hidden-import",
             "adb_client",
+            "--hidden-import",
+            "fishing_memory",
             "--hidden-import",
             "blackbox",
             "--hidden-import",

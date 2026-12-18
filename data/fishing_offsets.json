@@ -1,0 +1,8 @@
+{
+  "pattern_hex": "20 41 CD CC 4C 3E ?? ?? ?? ?? ?? ?? 00 00",
+  "offset_balo": 238,
+  "offset_fish_state": 324,
+  "offset_rod": 549,
+  "balo_open_value": 300,
+  "balo_closed_value": 0
+}

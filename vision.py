@@ -4585,3 +4585,237 @@ def find_fishing_confirm_sell_dialog(screen_bgr: np.ndarray) -> Optional[Dict[st
     if abs(orange.y - blue.y) > h * 0.035 or (blue.x - orange.x) < w * 0.12:
         return None
     return {"cancel": orange, "confirm": blue}
+
+
+# ----------------------------------------------------------------------
+# Câu cá: chuỗi mở Gói thẻ 3 bước (MỞ -> Mở tất cả -> KẾT QUẢ / OK)
+# ----------------------------------------------------------------------
+def find_fishing_card_pack_open_button(screen_bgr: np.ndarray) -> Optional[MatchResult]:
+    """
+    Nhận diện thẻ 'Gói thẻ cao cấp' / 'Gói thẻ' hiện bên phải màn hình khi câu trúng gói thẻ:
+    - Thẻ trắng lớn bên phải (x: 0.62..0.96W, y: 0.10..0.88H, nền trắng tinh >= 45%).
+    - KHÔNG có nút xanh lá 'Bảo quản' (`find_mining_store_button` trả None) để không nhầm với thẻ cá.
+    - Có duy nhất 1 nút xanh dương 'MỞ' nằm giữa đáy thẻ (x: 0.66..0.94W, y: 0.74..0.94H).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return None
+    # Không được nhầm với thẻ cá có nút Bảo quản xanh lá
+    if find_mining_store_button(screen_bgr) is not None:
+        return None
+
+    card = screen_bgr[int(h * 0.10) : int(h * 0.88), int(w * 0.62) : int(w * 0.96)]
+    white_r = float(
+        np.mean((card[:, :, 0] >= 235) & (card[:, :, 1] >= 235) & (card[:, :, 2] >= 235))
+    )
+    if white_r < 0.45:
+        return None
+
+    # Kiểm tra mép trái màn hình KHÔNG phải thẻ trắng (tránh hộp thoại toàn màn hình trắng)
+    left_strip = screen_bgr[int(h * 0.20) : int(h * 0.80), : int(w * 0.25)]
+    if float(np.mean((left_strip[:, :, 0] >= 235) & (left_strip[:, :, 1] >= 235) & (left_strip[:, :, 2] >= 235))) > 0.75:
+        return None
+
+    y0, y1 = int(h * 0.74), int(h * 0.94)
+    x0, x1 = int(w * 0.66), int(w * 0.94)
+    roi = screen_bgr[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+
+    # Chặn tuyệt đối không nhận nhầm Thẻ cá (luôn có nút vàng 'Khoe' bên phải hoặc nút xanh lá 'Bán ngay' bên trái)
+    row_hsv = cv2.cvtColor(screen_bgr[int(h * 0.76) : int(h * 0.94), int(w * 0.56) : int(w * 0.98)], cv2.COLOR_BGR2HSV)
+    yellow_btn_r = float(
+        np.mean(
+            (row_hsv[:, :, 0] >= 14)
+            & (row_hsv[:, :, 0] <= 30)
+            & (row_hsv[:, :, 1] >= 140)
+            & (row_hsv[:, :, 2] >= 190)
+        )
+    )
+    green_btn_r = float(
+        np.mean(
+            (row_hsv[:, :, 0] >= 35)
+            & (row_hsv[:, :, 0] <= 80)
+            & (row_hsv[:, :, 1] >= 110)
+            & (row_hsv[:, :, 2] >= 140)
+        )
+    )
+    if yellow_btn_r >= 0.025 or green_btn_r >= 0.04:
+        return None
+
+    blue = (
+        (hsv[:, :, 0] >= 90)
+        & (hsv[:, :, 0] <= 112)
+        & (hsv[:, :, 1] >= 130)
+        & (hsv[:, :, 2] >= 180)
+    ).astype(np.uint8) * 255
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    cnts, _ = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    bx, by, bw, bh = cv2.boundingRect(c)
+    area = cv2.contourArea(c)
+    if not (w * 0.10 <= bw <= w * 0.26 and h * 0.055 <= bh <= h * 0.16):
+        return None
+    if area < 0.65 * bw * bh:
+        return None
+    # Chữ trắng 'MỞ' bên trong nút xanh dương
+    btn_hsv = hsv[by : by + bh, bx : bx + bw]
+    txt_r = float(np.mean((btn_hsv[:, :, 1] <= 55) & (btn_hsv[:, :, 2] >= 220)))
+    if not (0.02 <= txt_r <= 0.42):
+        return None
+    return MatchResult(
+        x=int(x0 + bx + bw // 2),
+        y=int(y0 + by + bh // 2),
+        w=int(bw),
+        h=int(bh),
+        score=round(min(0.99, float(area) / float(max(1, bw * bh))), 3),
+        label="btn_card_open",
+    )
+
+
+def find_fishing_card_open_all_button(screen_bgr: np.ndarray) -> Optional[MatchResult]:
+    """
+    Nhận diện màn hình đang bóc gói thẻ có nút xanh dương 'Mở tất cả' ở góc dưới-trái
+    (x: 0.01..0.24W, y: 0.84..0.99H trên 960x540).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return None
+
+    y0, y1 = int(h * 0.84), int(h * 0.99)
+    x0, x1 = int(w * 0.01), int(w * 0.24)
+    roi = screen_bgr[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    blue = (
+        (hsv[:, :, 0] >= 90)
+        & (hsv[:, :, 0] <= 112)
+        & (hsv[:, :, 1] >= 135)
+        & (hsv[:, :, 2] >= 180)
+    ).astype(np.uint8) * 255
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    cnts, _ = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    bx, by, bw, bh = cv2.boundingRect(c)
+    area = cv2.contourArea(c)
+    if not (w * 0.10 <= bw <= w * 0.22 and h * 0.055 <= bh <= h * 0.14):
+        return None
+    if area < 0.65 * bw * bh:
+        return None
+    btn_hsv = hsv[by : by + bh, bx : bx + bw]
+    txt_r = float(np.mean((btn_hsv[:, :, 1] <= 55) & (btn_hsv[:, :, 2] >= 220)))
+    if not (0.03 <= txt_r <= 0.42):
+        return None
+
+    # Kiểm tra nền xung quanh KHÔNG phải mặt biển xanh cyan sáng đồng đều (chống nhận nhầm khi đang câu)
+    # Trên màn hình mở thẻ, vùng góc phải trên & giữa trên có thẻ/hiệu ứng tia sáng hoặc nền xanh lá/tím/vàng/xanh đậm
+    top_right = cv2.cvtColor(screen_bgr[int(h * 0.05) : int(h * 0.25), int(w * 0.72) : int(w * 0.95)], cv2.COLOR_BGR2HSV)
+    # Khi đang câu ở Sảnh/Biển, góc trên-phải có biển sáng H~90..98 S>=130 V>=200 đồng nhất,
+    # còn khi mở thẻ có nút 'Mở tất cả' thì ở góc trên-trái (0.02..0.11W, 0.03..0.20H) có icon gói thẻ vàng/số lượng còn lại
+    # HOẶC dòng chữ 'Nhấn vào màn hình...' ở giữa dưới không có thanh hotbar tối!
+    bot_mid = screen_bgr[int(h * 0.87) : int(h * 0.97), int(w * 0.34) : int(w * 0.66)]
+    bot_hsv = cv2.cvtColor(bot_mid, cv2.COLOR_BGR2HSV)
+    # Thanh hotbar khi ở Sảnh/đang câu có độ tương phản/bão hòa hỗn hợp từ 8 icon; màn hình mở thẻ có nền khá đều
+    if float(np.mean(bot_hsv[:, :, 2] <= 75)) > 0.35:
+        return None
+    # Chặn thêm: nền biển khi câu không thể chứa nút xanh dương tách biệt có viền rõ ở (0.01..0.24W, 0.84..0.99H)
+    # Kiểm tra dải sát trên nút 'Mở tất cả' không cùng màu xanh dương nút (tức nút thực sự nổi trên nền khác)
+    above_y0 = max(0, y0 + by - max(6, int(h * 0.03)))
+    above_y1 = max(above_y0 + 2, y0 + by - 2)
+    above_hsv = cv2.cvtColor(screen_bgr[above_y0:above_y1, x0 + bx : x0 + bx + bw], cv2.COLOR_BGR2HSV)
+    above_same_blue = float(
+        np.mean(
+            (above_hsv[:, :, 0] >= 90)
+            & (above_hsv[:, :, 0] <= 112)
+            & (above_hsv[:, :, 1] >= 135)
+            & (above_hsv[:, :, 2] >= 180)
+        )
+    )
+    if above_same_blue > 0.55:
+        return None
+    _ = top_right
+    return MatchResult(
+        x=int(x0 + bx + bw // 2),
+        y=int(y0 + by + bh // 2),
+        w=int(bw),
+        h=int(bh),
+        score=round(min(0.99, float(area) / float(max(1, bw * bh))), 3),
+        label="btn_card_open_all",
+    )
+
+
+def find_fishing_card_result_ok_button(screen_bgr: np.ndarray) -> Optional[MatchResult]:
+    """
+    Nhận diện màn hình 'KẾT QUẢ' mở gói thẻ (toàn màn hình nền xanh dương họa tiết
+    + các thẻ ở giữa + 1 nút xanh dương sáng 'OK' ở chính giữa dưới).
+    """
+    if screen_bgr is None or screen_bgr.size == 0:
+        return None
+    h, w = screen_bgr.shape[:2]
+    if h < 180 or w < 320:
+        return None
+
+    hsv = cv2.cvtColor(screen_bgr, cv2.COLOR_BGR2HSV)
+    # Nền xanh dương họa tiết phủ rộng 2 bên trái/phải màn hình (x: 0.03..0.25W & 0.75..0.97W)
+    left_bg = hsv[int(h * 0.12) : int(h * 0.85), int(w * 0.03) : int(w * 0.25)]
+    right_bg = hsv[int(h * 0.12) : int(h * 0.85), int(w * 0.75) : int(w * 0.97)]
+    bg_l = float(
+        np.mean(
+            (left_bg[:, :, 0] >= 95)
+            & (left_bg[:, :, 0] <= 110)
+            & (left_bg[:, :, 1] >= 120)
+            & (left_bg[:, :, 2] >= 110)
+            & (left_bg[:, :, 2] <= 210)
+        )
+    )
+    bg_r = float(
+        np.mean(
+            (right_bg[:, :, 0] >= 95)
+            & (right_bg[:, :, 0] <= 110)
+            & (right_bg[:, :, 1] >= 120)
+            & (right_bg[:, :, 2] >= 110)
+            & (right_bg[:, :, 2] <= 210)
+        )
+    )
+    if bg_l < 0.75 or bg_r < 0.75:
+        return None
+
+    # Nút 'OK' xanh dương tươi nằm chính giữa phía dưới (x: 0.36..0.64W, y: 0.76..0.95H)
+    y0, y1 = int(h * 0.76), int(h * 0.95)
+    x0, x1 = int(w * 0.36), int(w * 0.64)
+    roi_hsv = hsv[y0:y1, x0:x1]
+    btn_mask = (
+        (roi_hsv[:, :, 0] >= 90)
+        & (roi_hsv[:, :, 0] <= 110)
+        & (roi_hsv[:, :, 1] >= 120)
+        & (roi_hsv[:, :, 2] >= 210)
+    ).astype(np.uint8) * 255
+    btn_mask = cv2.morphologyEx(btn_mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    cnts, _ = cv2.findContours(btn_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    bx, by, bw, bh = cv2.boundingRect(c)
+    area = cv2.contourArea(c)
+    if not (w * 0.12 <= bw <= w * 0.26 and h * 0.06 <= bh <= h * 0.16):
+        return None
+    if area < 0.65 * bw * bh:
+        return None
+    sub = roi_hsv[by : by + bh, bx : bx + bw]
+    txt_r = float(np.mean((sub[:, :, 1] <= 55) & (sub[:, :, 2] >= 225)))
+    if not (0.015 <= txt_r <= 0.35):
+        return None
+    return MatchResult(
+        x=int(x0 + bx + bw // 2),
+        y=int(y0 + by + bh // 2),
+        w=int(bw),
+        h=int(bh),
+        score=round(min(0.99, float(area) / float(max(1, bw * bh))), 3),
+        label="btn_card_result_ok",
+    )

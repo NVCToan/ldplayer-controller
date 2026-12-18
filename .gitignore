@@ -22,8 +22,9 @@ runs/
 # Lưu ý: vẫn giữ models/*.onnx nhẹ trên Git để clone về chạy được ngay
 
 # Dữ liệu tài khoản, cấu hình & ảnh/log debug chạy thật (tuyệt đối không đẩy lên Git)
-data/
+data/*
 !data/.gitkeep
+!data/fishing_offsets.json
 *.log
 
 # Thư mục tạm & IDE
